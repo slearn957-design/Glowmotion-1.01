@@ -1,0 +1,871 @@
+package com.example.utils
+
+import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.example.ui.screens.CustomKeyframe
+import com.example.ui.screens.CutoutPromptPoint
+import com.example.ui.screens.TimelineClip
+import com.example.ui.screens.VideoEditorState
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+data class SavedProjectSummary(
+    val id: String,
+    val name: String,
+    val ratio: String,
+    val updatedAtMs: Long,
+    val durationSecs: Float,
+    val layerCount: Int,
+    val mainMediaType: String,
+    val mainMediaUriString: String?
+)
+
+data class SavedEffectPreset(
+    val id: String,
+    val name: String,
+    val source: String,
+    val params: Map<String, String>,
+    val createdAtMs: Long
+)
+
+data class AudioValidationResult(
+    val isValid: Boolean,
+    val durationSecs: Float = 0f,
+    val errorMessage: String? = null
+)
+
+data class LoadProjectResult(
+    val loaded: Boolean,
+    val missingMediaNames: List<String> = emptyList()
+)
+
+object ProjectPersistenceManager {
+
+    private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif")
+    private val videoExtensions = setOf("mp4", "mov", "mkv", "webm", "m4v", "3gp", "avi")
+    private val audioExtensions = setOf("mp3", "wav", "aac", "m4a", "ogg", "flac", "opus", "amr")
+
+    private fun projectsRootDir(context: Context): File =
+        File(context.filesDir, "glowmation_projects").apply { mkdirs() }
+
+    private fun projectDir(context: Context, projectId: String): File =
+        File(projectsRootDir(context), projectId).apply { mkdirs() }
+
+    private fun projectJsonFile(context: Context, projectId: String): File =
+        File(projectDir(context, projectId), "project.json")
+
+    private fun presetsFile(context: Context): File =
+        File(context.filesDir, "glowmation_presets.json")
+
+    fun getDisplayName(context: Context, uri: Uri): String? {
+        if (uri.scheme == "content") {
+            try {
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx != -1) {
+                            val name = cursor.getString(idx)
+                            if (!name.isNullOrBlank()) return name
+                        }
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    fun resolveVisualMediaType(context: Context, uri: Uri, displayName: String? = null): String {
+        val mime = try {
+            context.contentResolver.getType(uri)?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
+        if (mime != null) {
+            if (mime.startsWith("image/")) return "Photo"
+            if (mime.startsWith("video/")) return "Video"
+        }
+        val nameLower = (displayName ?: uri.lastPathSegment ?: uri.toString()).lowercase()
+        val ext = nameLower.substringAfterLast('.', "")
+        if (ext in imageExtensions) return "Photo"
+        if (ext in videoExtensions) return "Video"
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                retriever.setDataSource(pfd.fileDescriptor)
+            } ?: retriever.setDataSource(context, uri)
+            val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+            if (hasVideo == "yes") return "Video"
+        } catch (_: Exception) {
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
+
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream, null, opts)
+            }
+            if (opts.outWidth > 0 && opts.outHeight > 0) return "Photo"
+        } catch (_: Exception) {}
+
+        return "Video"
+    }
+
+    fun validateAudioUri(context: Context, uri: Uri, displayName: String? = null): AudioValidationResult {
+        val mime = try {
+            context.contentResolver.getType(uri)?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
+        val nameLower = (displayName ?: getDisplayName(context, uri) ?: uri.toString()).lowercase()
+        val ext = nameLower.substringAfterLast('.', "")
+
+        if (mime != null && mime.startsWith("image/")) {
+            return AudioValidationResult(false, errorMessage = "Images cannot be added as audio layers")
+        }
+        if (ext in imageExtensions) {
+            return AudioValidationResult(false, errorMessage = "Images cannot be added as audio layers")
+        }
+        if (mime != null && mime.startsWith("video/")) {
+            return AudioValidationResult(false, errorMessage = "Select an audio file (MP3, WAV, AAC, M4A) for audio track")
+        }
+
+        // Verify file actually contains a decodable audio stream (and no video track masquerading as audio)
+        val extractor = MediaExtractor()
+        try {
+            var setOk = false
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                val f = File(uri.path!!)
+                if (!f.exists() || f.length() == 0L) {
+                    return AudioValidationResult(false, errorMessage = "Audio file is missing or empty")
+                }
+                extractor.setDataSource(f.absolutePath)
+                setOk = true
+            }
+            if (!setOk) {
+                try {
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        extractor.setDataSource(pfd.fileDescriptor)
+                        setOk = true
+                    }
+                } catch (_: Exception) { }
+            }
+            if (!setOk) {
+                extractor.setDataSource(context, uri, null)
+            }
+
+            var hasAudio = false
+            var hasVideo = false
+            var audioDurationUs = 0L
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val trackMime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (trackMime.startsWith("audio/")) {
+                    hasAudio = true
+                    if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        audioDurationUs = maxOf(audioDurationUs, fmt.getLong(MediaFormat.KEY_DURATION))
+                    }
+                } else if (trackMime.startsWith("video/")) {
+                    hasVideo = true
+                }
+            }
+
+            if (hasVideo && mime?.startsWith("audio/") != true && ext !in audioExtensions) {
+                return AudioValidationResult(false, errorMessage = "Only audio files are allowed on the audio track")
+            }
+            if (!hasAudio) {
+                return AudioValidationResult(false, errorMessage = "No valid audio stream found in selected file")
+            }
+
+            var durationSecs = if (audioDurationUs > 0L) audioDurationUs / 1_000_000f else 0f
+            if (durationSecs <= 0.05f) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        retriever.setDataSource(pfd.fileDescriptor)
+                    } ?: retriever.setDataSource(context, uri)
+                    val metaDur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                    if (metaDur != null && metaDur > 50L) {
+                        durationSecs = metaDur / 1000f
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try { retriever.release() } catch (_: Exception) {}
+                }
+            }
+
+            if (durationSecs <= 0.05f) {
+                return AudioValidationResult(false, errorMessage = "Audio file duration could not be read or file is empty")
+            }
+
+            return AudioValidationResult(true, durationSecs = durationSecs.coerceAtLeast(0.5f))
+        } catch (_: Exception) {
+            return AudioValidationResult(false, errorMessage = "Unsupported or corrupted audio file")
+        } finally {
+            try { extractor.release() } catch (_: Exception) {}
+        }
+    }
+
+    suspend fun importMediaToProjectStorage(
+        context: Context,
+        projectId: String,
+        sourceUri: Uri,
+        displayName: String? = null
+    ): Uri = withContext(Dispatchers.IO) {
+        try {
+            if (sourceUri.scheme == "file") {
+                val existingPath = sourceUri.path
+                if (existingPath != null && existingPath.startsWith(projectsRootDir(context).absolutePath)) {
+                    val f = File(existingPath)
+                    if (f.exists() && f.length() > 0L) return@withContext sourceUri
+                }
+            }
+
+            val mediaDir = File(projectDir(context, projectId), "media").apply { mkdirs() }
+            val rawName = (displayName ?: getDisplayName(context, sourceUri) ?: "media_${System.currentTimeMillis()}")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val destFile = File(mediaDir, "${UUID.randomUUID().toString().take(8)}_$rawName")
+
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        output.write(buf, 0, read)
+                    }
+                    output.flush()
+                }
+            } ?: return@withContext sourceUri
+
+            if (destFile.exists() && destFile.length() > 0L) {
+                Uri.fromFile(destFile)
+            } else {
+                sourceUri
+            }
+        } catch (_: Exception) {
+            sourceUri
+        }
+    }
+
+    fun isUriAccessible(context: Context, uri: Uri?): Boolean {
+        if (uri == null) return false
+        return try {
+            if (uri.scheme == "file") {
+                val path = uri.path ?: return false
+                val f = File(path)
+                f.exists() && f.length() > 0L
+            } else {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private val projectSaveLock = Any()
+
+    fun buildProjectJsonString(state: VideoEditorState): String? {
+        return try {
+            val trackOrderSnapshot = state.trackOrder.toList()
+            val layerOrderSnapshot = state.layerOrder.toList()
+            val hasCustomPerLayerOrderSnapshot = state.hasCustomPerLayerOrder
+            val lockedTracksSnapshot = state.lockedTracks.toList()
+            val hiddenTracksSnapshot = state.hiddenTracks.toList()
+            val checkpointsSnapshot = state.checkpoints.toList()
+            val mainClipsSnapshot = state.mainClips.toList()
+            val overlayClipsSnapshot = state.overlayClips.toList()
+            val audioClipsSnapshot = state.audioClips.toList()
+            val textClipsSnapshot = state.textClips.toList()
+            val effectClipsSnapshot = state.effectClips.toList()
+            val keyframesSnapshot = state.customKeyframesList.toList()
+
+            val root = JSONObject().apply {
+                put("id", state.projectId)
+                put("name", state.projectName)
+                put("ratio", state.currentRatio)
+                put("updatedAtMs", System.currentTimeMillis())
+                put("totalDuration", state.totalProjectDuration)
+                put("selectedFps", state.selectedFps)
+                put("selectedResolution", state.selectedResolution)
+                put("mainMediaName", state.mainMediaName ?: JSONObject.NULL)
+                put("mainMediaUri", state.mainMediaUri?.toString() ?: JSONObject.NULL)
+                put("mainMediaType", state.mainMediaType)
+                put("overlayMediaName", state.overlayMediaName ?: JSONObject.NULL)
+                put("overlayMediaUri", state.overlayMediaUri?.toString() ?: JSONObject.NULL)
+                put("overlayMediaType", state.overlayMediaType)
+                put("hasTextLayer", state.hasTextLayer)
+                put("textLayerContent", state.textLayerContent)
+                put("hasNullLayer", state.hasNullLayer)
+                put("trackOrder", JSONArray(trackOrderSnapshot))
+                put("layerOrder", JSONArray(layerOrderSnapshot))
+                put("hasCustomPerLayerOrder", hasCustomPerLayerOrderSnapshot)
+                put("lockedTracks", JSONArray(lockedTracksSnapshot))
+                put("hiddenTracks", JSONArray(hiddenTracksSnapshot))
+                put("checkpoints", JSONArray(checkpointsSnapshot))
+                put("masterVolume", state.masterVolume.toDouble())
+                put("isMasterMuted", state.isMasterMuted)
+                put("mainTrackVolume", state.mainTrackVolume.toDouble())
+                put("audioTrackVolume", state.audioTrackVolume.toDouble())
+                put("overlayTrackVolume", state.overlayTrackVolume.toDouble())
+                put("audioDuckingEnabled", state.audioDuckingEnabled)
+                put("noiseReductionEnabled", state.noiseReductionEnabled)
+                put("mainClips", serializeClips(mainClipsSnapshot))
+                put("overlayClips", serializeClips(overlayClipsSnapshot))
+                put("audioClips", serializeClips(audioClipsSnapshot))
+                put("textClips", serializeClips(textClipsSnapshot))
+                put("effectClips", serializeClips(effectClipsSnapshot))
+                put("keyframes", serializeKeyframes(keyframesSnapshot))
+            }
+            root.toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun writeProjectJsonString(context: Context, projectId: String, json: String): Boolean {
+        return try {
+            synchronized(projectSaveLock) {
+                val file = projectJsonFile(context, projectId)
+                val tempFile = File(file.parentFile, "${file.name}.tmp")
+                tempFile.writeText(json)
+                if (!tempFile.renameTo(file)) {
+                    file.writeText(json)
+                    tempFile.delete()
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun saveProject(context: Context, state: VideoEditorState): Boolean {
+        val json = buildProjectJsonString(state) ?: return false
+        return writeProjectJsonString(context, state.projectId, json)
+    }
+
+    fun loadProject(context: Context, projectId: String, state: VideoEditorState): LoadProjectResult {
+        val file = projectJsonFile(context, projectId)
+        if (!file.exists()) return LoadProjectResult(false)
+        return try {
+            val root = JSONObject(file.readText())
+            val missingMedia = mutableListOf<String>()
+
+            state.projectId = root.optString("id", projectId)
+            state.projectName = root.optString("name", "Untitled Project")
+            state.currentRatio = root.optString("ratio", state.currentRatio)
+            state.selectedFps = root.optString("selectedFps", "60")
+            state.selectedResolution = root.optString("selectedResolution", "1080P")
+
+            state.mainMediaName = root.optString("mainMediaName").takeIf { it.isNotBlank() && it != "null" }
+            val mUriStr = root.optString("mainMediaUri").takeIf { it.isNotBlank() && it != "null" }
+            state.mainMediaUri = mUriStr?.let { Uri.parse(it) }?.takeIf {
+                val ok = isUriAccessible(context, it)
+                if (!ok) missingMedia.add(state.mainMediaName ?: "Main media")
+                ok
+            }
+            state.mainMediaType = root.optString("mainMediaType", "Video")
+
+            state.overlayMediaName = root.optString("overlayMediaName").takeIf { it.isNotBlank() && it != "null" }
+            val oUriStr = root.optString("overlayMediaUri").takeIf { it.isNotBlank() && it != "null" }
+            state.overlayMediaUri = oUriStr?.let { Uri.parse(it) }?.takeIf {
+                val ok = isUriAccessible(context, it)
+                if (!ok) missingMedia.add(state.overlayMediaName ?: "Overlay media")
+                ok
+            }
+            state.overlayMediaType = root.optString("overlayMediaType", "Video")
+
+            state.hasTextLayer = root.optBoolean("hasTextLayer", false)
+            state.textLayerContent = root.optString("textLayerContent", state.textLayerContent)
+            state.hasNullLayer = root.optBoolean("hasNullLayer", false)
+
+            root.optJSONArray("trackOrder")?.let { arr ->
+                val list = mutableListOf<String>()
+                for (i in 0 until arr.length()) list.add(arr.getString(i))
+                if (list.isNotEmpty()) state.trackOrder = list
+            }
+            root.optJSONArray("lockedTracks")?.let { arr ->
+                val set = mutableSetOf<String>()
+                for (i in 0 until arr.length()) set.add(arr.getString(i))
+                state.lockedTracks = set
+            }
+            root.optJSONArray("hiddenTracks")?.let { arr ->
+                val set = mutableSetOf<String>()
+                for (i in 0 until arr.length()) set.add(arr.getString(i))
+                state.hiddenTracks = set
+            }
+            root.optJSONArray("checkpoints")?.let { arr ->
+                val cps = mutableListOf<Float>()
+                for (i in 0 until arr.length()) cps.add(arr.optDouble(i, 0.0).toFloat())
+                state.checkpoints = cps
+            }
+
+            state.masterVolume = root.optDouble("masterVolume", 1.0).toFloat()
+            state.isMasterMuted = root.optBoolean("isMasterMuted", false)
+            state.mainTrackVolume = root.optDouble("mainTrackVolume", 1.0).toFloat()
+            state.audioTrackVolume = root.optDouble("audioTrackVolume", 1.0).toFloat()
+            state.overlayTrackVolume = root.optDouble("overlayTrackVolume", 1.0).toFloat()
+            state.audioDuckingEnabled = root.optBoolean("audioDuckingEnabled", false)
+            state.noiseReductionEnabled = root.optBoolean("noiseReductionEnabled", false)
+
+            state.mainClips = deserializeClips(context, root.optJSONArray("mainClips"), missingMedia)
+            state.overlayClips = deserializeClips(context, root.optJSONArray("overlayClips"), missingMedia)
+            state.audioClips = deserializeClips(context, root.optJSONArray("audioClips"), missingMedia)
+            state.textClips = deserializeClips(context, root.optJSONArray("textClips"), missingMedia)
+            state.effectClips = deserializeClips(context, root.optJSONArray("effectClips"), missingMedia)
+
+            val validClipIds = (state.mainClips + state.overlayClips + state.audioClips + state.textClips + state.effectClips)
+                .map { it.id }
+                .toSet()
+            state.customKeyframesList = deserializeKeyframes(root.optJSONArray("keyframes")).filter { kf ->
+                when {
+                    kf.clipId != null -> kf.clipId in validClipIds
+                    kf.target.equals("main", true) -> state.mainClips.isNotEmpty()
+                    kf.target.equals("overlay", true) -> state.overlayClips.isNotEmpty()
+                    kf.target.equals("text", true) -> state.textClips.isNotEmpty() || state.hasTextLayer
+                    kf.target.equals("audio", true) -> state.audioClips.isNotEmpty()
+                    else -> true
+                }
+            }
+
+            if (state.mainClips.isEmpty()) {
+                state.mainMediaUri = null
+                state.mainMediaName = null
+                state.mainMediaType = "Video"
+            } else {
+                val primaryMain = state.mainClips.first()
+                state.mainMediaUri = primaryMain.uri
+                state.mainMediaName = primaryMain.name
+                state.mainMediaType = primaryMain.mediaType
+            }
+            if (state.overlayClips.isEmpty()) {
+                state.overlayMediaUri = null
+                state.overlayMediaName = null
+                state.overlayMediaType = "Video"
+            } else {
+                val primaryOverlay = state.overlayClips.first()
+                state.overlayMediaUri = primaryOverlay.uri
+                state.overlayMediaName = primaryOverlay.name
+                state.overlayMediaType = primaryOverlay.mediaType
+            }
+            if (state.textClips.isEmpty()) {
+                state.hasTextLayer = false
+            } else {
+                state.hasTextLayer = true
+                val primaryText = state.textClips.first()
+                state.textLayerContent = primaryText.textContent.ifBlank { state.textLayerContent }
+                state.textFontStyle = primaryText.textFontStyle
+            }
+            if (state.overlayClips.isNotEmpty()) {
+                state.overlayBlendMode = state.overlayClips.first().blendMode
+            }
+
+            root.optJSONArray("layerOrder")?.let { arr ->
+                val list = mutableListOf<String>()
+                for (i in 0 until arr.length()) list.add(arr.getString(i))
+                state.layerOrder = list
+            }
+            state.hasCustomPerLayerOrder = root.optBoolean("hasCustomPerLayerOrder", state.layerOrder.isNotEmpty())
+            state.invalidateTrackingSession(clearAllTrackingResults = true)
+            state.cancelChromaKeyBake(deleteCachedFrames = false)
+            state.selectedClipId = null
+            state.selectedTrackType = null
+            state.undoStack = emptyList()
+            state.redoStack = emptyList()
+            state.currentTimeSecs = 0f
+            LoadProjectResult(true, missingMedia.distinct())
+        } catch (_: Exception) {
+            LoadProjectResult(false)
+        }
+    }
+
+    fun listProjects(context: Context): List<SavedProjectSummary> {
+        val dirs = projectsRootDir(context).listFiles() ?: return emptyList()
+        val list = mutableListOf<SavedProjectSummary>()
+        for (dir in dirs) {
+            val file = File(dir, "project.json")
+            if (!file.exists()) continue
+            try {
+                val root = JSONObject(file.readText())
+                val mainCount = root.optJSONArray("mainClips")?.length() ?: 0
+                val ovCount = root.optJSONArray("overlayClips")?.length() ?: 0
+                val audCount = root.optJSONArray("audioClips")?.length() ?: 0
+                val txtCount = root.optJSONArray("textClips")?.length() ?: 0
+                val effCount = root.optJSONArray("effectClips")?.length() ?: 0
+                val layerCount = mainCount + ovCount + audCount + txtCount + effCount
+                if (layerCount == 0 && !root.optBoolean("hasNullLayer", false)) {
+                    continue
+                }
+                val mainUriStr = root.optString("mainMediaUri").takeIf { it.isNotBlank() && it != "null" }
+                list.add(
+                    SavedProjectSummary(
+                        id = root.optString("id", dir.name),
+                        name = root.optString("name", "Untitled Project"),
+                        ratio = root.optString("ratio", "9:16"),
+                        updatedAtMs = root.optLong("updatedAtMs", file.lastModified()),
+                        durationSecs = root.optDouble("totalDuration", 0.0).toFloat(),
+                        layerCount = layerCount,
+                        mainMediaType = root.optString("mainMediaType", "Video"),
+                        mainMediaUriString = mainUriStr
+                    )
+                )
+            } catch (_: Exception) { }
+        }
+        return list.sortedByDescending { it.updatedAtMs }
+    }
+
+    fun deleteProject(context: Context, projectId: String) {
+        try {
+            File(projectsRootDir(context), projectId).deleteRecursively()
+        } catch (_: Exception) { }
+    }
+
+    fun renameProject(context: Context, projectId: String, newName: String): Boolean {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return false
+        val file = projectJsonFile(context, projectId)
+        if (!file.exists()) return false
+        return try {
+            val root = JSONObject(file.readText())
+            root.put("name", trimmed)
+            root.put("updatedAtMs", System.currentTimeMillis())
+            file.writeText(root.toString())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun savePreset(context: Context, preset: SavedEffectPreset): Boolean {
+        return try {
+            val current = listPresets(context).filter { it.id != preset.id && it.name != preset.name }
+            val all = listOf(preset) + current
+            val arr = JSONArray()
+            all.forEach { p ->
+                val obj = JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("source", p.source)
+                    put("createdAtMs", p.createdAtMs)
+                    val paramsObj = JSONObject()
+                    p.params.forEach { (k, v) -> paramsObj.put(k, v) }
+                    put("params", paramsObj)
+                }
+                arr.put(obj)
+            }
+            presetsFile(context).writeText(arr.toString())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun listPresets(context: Context): List<SavedEffectPreset> {
+        val file = presetsFile(context)
+        if (!file.exists()) return emptyList()
+        return try {
+            val arr = JSONArray(file.readText())
+            val out = mutableListOf<SavedEffectPreset>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val paramsMap = mutableMapOf<String, String>()
+                val paramsObj = obj.optJSONObject("params")
+                paramsObj?.keys()?.forEach { key ->
+                    paramsMap[key] = paramsObj.optString(key, "")
+                }
+                out.add(
+                    SavedEffectPreset(
+                        id = obj.optString("id", UUID.randomUUID().toString()),
+                        name = obj.optString("name", "Preset"),
+                        source = obj.optString("source", "User"),
+                        params = paramsMap,
+                        createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis())
+                    )
+                )
+            }
+            out.sortedByDescending { it.createdAtMs }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun deletePreset(context: Context, presetId: String) {
+        try {
+            val remaining = listPresets(context).filter { it.id != presetId }
+            val arr = JSONArray()
+            remaining.forEach { p ->
+                val obj = JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("source", p.source)
+                    put("createdAtMs", p.createdAtMs)
+                    val paramsObj = JSONObject()
+                    p.params.forEach { (k, v) -> paramsObj.put(k, v) }
+                    put("params", paramsObj)
+                }
+                arr.put(obj)
+            }
+            presetsFile(context).writeText(arr.toString())
+        } catch (_: Exception) { }
+    }
+
+    private fun serializeClips(clips: List<TimelineClip>): JSONArray {
+        val arr = JSONArray()
+        clips.forEach { c ->
+            arr.put(JSONObject().apply {
+                put("id", c.id)
+                put("mediaIdentity", c.mediaIdentity)
+                put("trackType", c.trackType)
+                put("name", c.name)
+                put("startSecs", c.startSecs.toDouble())
+                put("durationSecs", c.durationSecs.toDouble())
+                put("sourceOffsetSecs", c.sourceOffsetSecs.toDouble())
+                put("uri", c.uri?.toString() ?: JSONObject.NULL)
+                put("mediaType", c.mediaType)
+                put("textContent", c.textContent)
+                put("volume", c.volume.toDouble())
+                put("speedMultiplier", c.speedMultiplier.toDouble())
+                put("posX", c.posX.toDouble())
+                put("posY", c.posY.toDouble())
+                put("scale", c.scale.toDouble())
+                put("rotation", c.rotation.toDouble())
+                put("opacity", c.opacity.toDouble())
+                put("originalDurationSecs", c.originalDurationSecs.toDouble())
+                put("cropLeft", c.cropLeft.toDouble())
+                put("cropTop", c.cropTop.toDouble())
+                put("cropRight", c.cropRight.toDouble())
+                put("cropBottom", c.cropBottom.toDouble())
+                put("isCircleCrop", c.isCircleCrop)
+                put("circleCenterX", c.circleCenterX.toDouble())
+                put("circleCenterY", c.circleCenterY.toDouble())
+                put("circleSizePct", c.circleSizePct.toDouble())
+                put("isFlippedH", c.isFlippedH)
+                put("isFlippedV", c.isFlippedV)
+                put("pitch", c.pitch.toDouble())
+                put("voiceFilter", c.voiceFilter)
+                put("isMuted", c.isMuted)
+                put("fadeDurationSecs", c.fadeDurationSecs.toDouble())
+                put("laneIndex", c.laneIndex)
+                put("effectName", c.effectName)
+                put("effectIntensity", c.effectIntensity.toDouble())
+                put("appliedFilter", c.appliedFilter)
+                put("filterIntensity", c.filterIntensity.toDouble())
+                put("colorBrightness", c.colorBrightness.toDouble())
+                put("imageSharpness", c.imageSharpness.toDouble())
+                put("maskShape", c.maskShape)
+                put("maskSize", c.maskSize.toDouble())
+                put("maskRotation", c.maskRotation.toDouble())
+                put("maskFeather", c.maskFeather.toDouble())
+                put("isMaskInverted", c.isMaskInverted)
+                put("chromaKeyEnabled", c.chromaKeyEnabled)
+                put("chromaKeyColor", c.chromaKeyColor)
+                put("chromaCustomColorArgb", c.chromaCustomColor.toArgb())
+                put("chromaKeyThreshold", c.chromaKeyThreshold.toDouble())
+                put("chromaKeyFeather", c.chromaKeyFeather.toDouble())
+                put("chromaKeySpill", c.chromaKeySpill.toDouble())
+                put("aiCutoutEnabled", c.aiCutoutEnabled)
+                put("aiCutoutFeather", c.aiCutoutFeather.toDouble())
+                put("aiCutoutObjectAdjust", c.aiCutoutObjectAdjust.toDouble())
+                put("aiCutoutTargetMode", c.aiCutoutTargetMode)
+                put("aiCutoutActionMode", c.aiCutoutActionMode)
+                put("aiCutoutAnchorX", c.aiCutoutAnchorX.toDouble())
+                put("aiCutoutAnchorY", c.aiCutoutAnchorY.toDouble())
+                val ptsArr = JSONArray()
+                c.aiCutoutCustomPoints.forEach { pt ->
+                    ptsArr.put(JSONObject().apply {
+                        put("id", pt.id)
+                        put("objectId", pt.objectId)
+                        put("normX", pt.normX.toDouble())
+                        put("normY", pt.normY.toDouble())
+                        put("isPositive", pt.isPositive)
+                        if (pt.frameTimeSecs != null) put("frameTimeSecs", pt.frameTimeSecs.toDouble())
+                    })
+                }
+                put("aiCutoutCustomPoints", ptsArr)
+                put("blendMode", c.blendMode)
+                put("textFontStyle", c.textFontStyle)
+                put("isHidden", c.isHidden)
+                put("targetLayerIds", JSONArray(c.targetLayerIds))
+            })
+        }
+        return arr
+    }
+
+    private fun deserializeClips(
+        context: Context,
+        arr: JSONArray?,
+        missingMedia: MutableList<String>
+    ): List<TimelineClip> {
+        if (arr == null) return emptyList()
+        val list = mutableListOf<TimelineClip>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val uriStr = obj.optString("uri").takeIf { it.isNotBlank() && it != "null" }
+            val parsedUri = uriStr?.let { Uri.parse(it) }
+            val clipName = obj.optString("name", "Clip")
+            if (parsedUri != null && !isUriAccessible(context, parsedUri)) {
+                missingMedia.add(clipName)
+                continue
+            }
+            list.add(
+                TimelineClip(
+                    id = obj.optString("id", UUID.randomUUID().toString()),
+                    mediaIdentity = obj.optString("mediaIdentity").takeIf { it.isNotBlank() && it != "null" } ?: UUID.randomUUID().toString(),
+                    trackType = obj.optString("trackType", "main"),
+                    name = clipName,
+                    startSecs = obj.optDouble("startSecs", 0.0).toFloat(),
+                    durationSecs = obj.optDouble("durationSecs", 5.0).toFloat().coerceAtLeast(0.3f),
+                    sourceOffsetSecs = obj.optDouble("sourceOffsetSecs", 0.0).toFloat().coerceAtLeast(0f),
+                    uri = parsedUri,
+                    mediaType = obj.optString("mediaType", "Video"),
+                    textContent = obj.optString("textContent", ""),
+                    volume = obj.optDouble("volume", 1.0).toFloat(),
+                    speedMultiplier = obj.optDouble("speedMultiplier", 1.0).toFloat(),
+                    posX = obj.optDouble("posX", 0.0).toFloat(),
+                    posY = obj.optDouble("posY", 0.0).toFloat(),
+                    scale = obj.optDouble("scale", 1.0).toFloat(),
+                    rotation = obj.optDouble("rotation", 0.0).toFloat(),
+                    opacity = obj.optDouble("opacity", 1.0).toFloat(),
+                    originalDurationSecs = obj.optDouble("originalDurationSecs", 0.0).toFloat(),
+                    cropLeft = obj.optDouble("cropLeft", 0.0).toFloat(),
+                    cropTop = obj.optDouble("cropTop", 0.0).toFloat(),
+                    cropRight = obj.optDouble("cropRight", 100.0).toFloat(),
+                    cropBottom = obj.optDouble("cropBottom", 100.0).toFloat(),
+                    isCircleCrop = obj.optBoolean("isCircleCrop", false),
+                    circleCenterX = obj.optDouble("circleCenterX", 0.5).toFloat(),
+                    circleCenterY = obj.optDouble("circleCenterY", 0.5).toFloat(),
+                    circleSizePct = obj.optDouble("circleSizePct", 80.0).toFloat(),
+                    isFlippedH = obj.optBoolean("isFlippedH", false),
+                    isFlippedV = obj.optBoolean("isFlippedV", false),
+                    pitch = obj.optDouble("pitch", 1.0).toFloat(),
+                    voiceFilter = obj.optString("voiceFilter", "None"),
+                    isMuted = obj.optBoolean("isMuted", false),
+                    fadeDurationSecs = obj.optDouble("fadeDurationSecs", 0.0).toFloat(),
+                    laneIndex = obj.optInt("laneIndex", 0),
+                    effectName = obj.optString("effectName", "None"),
+                    effectIntensity = obj.optDouble("effectIntensity", 70.0).toFloat(),
+                    appliedFilter = obj.optString("appliedFilter", "None"),
+                    filterIntensity = obj.optDouble("filterIntensity", 80.0).toFloat(),
+                    colorBrightness = obj.optDouble("colorBrightness", 0.0).toFloat(),
+                    imageSharpness = obj.optDouble("imageSharpness", 0.0).toFloat(),
+                    maskShape = obj.optString("maskShape", "None"),
+                    maskSize = obj.optDouble("maskSize", 100.0).toFloat(),
+                    maskRotation = obj.optDouble("maskRotation", 0.0).toFloat(),
+                    maskFeather = obj.optDouble("maskFeather", 0.0).toFloat(),
+                    isMaskInverted = obj.optBoolean("isMaskInverted", false),
+                    chromaKeyEnabled = obj.optBoolean("chromaKeyEnabled", false),
+                    chromaKeyColor = obj.optString("chromaKeyColor", "Green"),
+                    chromaCustomColor = Color(obj.optInt("chromaCustomColorArgb", 0xFF10B981.toInt())),
+                    chromaKeyThreshold = obj.optDouble("chromaKeyThreshold", 50.0).toFloat(),
+                    chromaKeyFeather = obj.optDouble("chromaKeyFeather", 15.0).toFloat(),
+                    chromaKeySpill = obj.optDouble("chromaKeySpill", 20.0).toFloat(),
+                    aiCutoutEnabled = obj.optBoolean("aiCutoutEnabled", false),
+                    aiCutoutFeather = obj.optDouble("aiCutoutFeather", 10.0).toFloat(),
+                    aiCutoutObjectAdjust = obj.optDouble("aiCutoutObjectAdjust", 50.0).toFloat(),
+                    aiCutoutTargetMode = obj.optString("aiCutoutTargetMode", "Object"),
+                    aiCutoutActionMode = obj.optString("aiCutoutActionMode", "KEEP_OBJECT"),
+                    aiCutoutAnchorX = obj.optDouble("aiCutoutAnchorX", 0.5).toFloat(),
+                    aiCutoutAnchorY = obj.optDouble("aiCutoutAnchorY", 0.5).toFloat(),
+                    aiCutoutCustomPoints = buildList {
+                        val pArr = obj.optJSONArray("aiCutoutCustomPoints")
+                        if (pArr != null) {
+                            for (j in 0 until pArr.length()) {
+                                val pObj = pArr.optJSONObject(j) ?: continue
+                                val ft = if (pObj.has("frameTimeSecs") && !pObj.isNull("frameTimeSecs")) {
+                                    pObj.optDouble("frameTimeSecs", 0.0).toFloat()
+                                } else null
+                                add(
+                                    CutoutPromptPoint(
+                                        id = pObj.optString("id", UUID.randomUUID().toString()),
+                                        objectId = pObj.optInt("objectId", 1).coerceAtLeast(1),
+                                        normX = pObj.optDouble("normX", 0.5).toFloat().coerceIn(0.001f, 0.999f),
+                                        normY = pObj.optDouble("normY", 0.5).toFloat().coerceIn(0.001f, 0.999f),
+                                        isPositive = pObj.optBoolean("isPositive", true),
+                                        frameTimeSecs = ft
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    blendMode = obj.optString("blendMode", "Normal"),
+                    textFontStyle = obj.optString("textFontStyle", "SansSerif"),
+                    isHidden = obj.optBoolean("isHidden", false),
+                    targetLayerIds = buildList {
+                        val tArr = obj.optJSONArray("targetLayerIds")
+                        if (tArr != null) {
+                            for (j in 0 until tArr.length()) {
+                                val item = tArr.optString(j)
+                                if (item.isNotBlank()) add(item)
+                            }
+                        }
+                    }
+                )
+            )
+        }
+        return list
+    }
+
+    private fun serializeKeyframes(kfs: List<CustomKeyframe>): JSONArray {
+        val arr = JSONArray()
+        kfs.forEach { k ->
+            arr.put(JSONObject().apply {
+                put("timeSecs", k.timeSecs.toDouble())
+                put("target", k.target)
+                put("posX", k.posX.toDouble())
+                put("posY", k.posY.toDouble())
+                put("scale", k.scale.toDouble())
+                put("rotation", k.rotation.toDouble())
+                put("opacity", k.opacity.toDouble())
+                put("volume", k.volume.toDouble())
+                put("clipId", k.clipId ?: JSONObject.NULL)
+                put("isManual", k.isManual)
+                put("isLost", k.isLost)
+                put("isScaleAnchor", k.isScaleAnchor)
+                put("isRotationAnchor", k.isRotationAnchor)
+                put("isOpacityAnchor", k.isOpacityAnchor)
+            })
+        }
+        return arr
+    }
+
+    private fun deserializeKeyframes(arr: JSONArray?): List<CustomKeyframe> {
+        if (arr == null) return emptyList()
+        val list = mutableListOf<CustomKeyframe>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val cid = obj.optString("clipId").takeIf { it.isNotBlank() && it != "null" }
+            list.add(
+                CustomKeyframe(
+                    timeSecs = obj.optDouble("timeSecs", 0.0).toFloat(),
+                    target = obj.optString("target", "main"),
+                    posX = obj.optDouble("posX", 0.0).toFloat(),
+                    posY = obj.optDouble("posY", 0.0).toFloat(),
+                    scale = obj.optDouble("scale", 1.0).toFloat(),
+                    rotation = obj.optDouble("rotation", 0.0).toFloat(),
+                    opacity = obj.optDouble("opacity", 1.0).toFloat(),
+                    volume = obj.optDouble("volume", 1.0).toFloat(),
+                    clipId = cid,
+                    isManual = obj.optBoolean("isManual", false),
+                    isLost = obj.optBoolean("isLost", false),
+                    isScaleAnchor = obj.optBoolean("isScaleAnchor", false),
+                    isRotationAnchor = obj.optBoolean("isRotationAnchor", false),
+                    isOpacityAnchor = obj.optBoolean("isOpacityAnchor", false)
+                )
+            )
+        }
+        return list
+    }
+}

@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Glowmation</string>
+    <string name="scrub_bar_step_prev_frame">Previous frame</string>
+    <string name="scrub_bar_step_next_frame">Next frame</string>
+    <string name="scrub_bar_empty_prompt">Tap to add video for frame scrubbing</string>
+    <string name="scrub_bar_preview_frame">Scrubbed video frame preview</string>
+    <string name="crash_dialog_title">Previous Crash Report</string>
+    <string name="crash_dialog_subtitle">Glowmotion recovered the last crash details below. Copy and share this report or clear it to continue.</string>
+    <string name="crash_dialog_copy">Copy</string>
+    <string name="crash_dialog_copied">Crash report copied</string>
+    <string name="crash_dialog_clear">Clear</string>
+    <string name="editor_init_error_title">Editor Initialization Warning</string>
+    <string name="editor_init_error_copy">Copy</string>
+    <string name="editor_init_error_dismiss">Dismiss</string>
+</resources>

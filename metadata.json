@@ -1,0 +1,6 @@
+{
+  "name": "Glowmation",
+  "description": "Next-generation mobile video editing platform for cinematic videos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
