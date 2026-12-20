@@ -108,6 +108,12 @@ data class ColorAdjustParams(
     val clarity: Float = 0f,      // -50..+50
     val fade: Float = 0f,         // 0..100
     val grain: Float = 0f,        // 0..100 (Particles / Grain)
+    val hdr: Float = 0f,          // 0..100 (Dual-scale HDR local micro-contrast / 4K detail)
+    val bloom: Float = 0f,        // 0..100 (Highlight Bloom / Soft White Glow)
+    val blur: Float = 0f,         // 0..100 (Soft Blur / Dreamy softness)
+    val rgbShift: Float = 0f,     // 0..100 (Blue -> Emerald/Teal RGB channel shift)
+    val rgbCyan: Float = 0f,      // 0..100 (0 = emerald-teal CC2, 45+ = dark cyan-teal CC3)
+    val bloomWarmth: Float = 0f,  // 0..100 (0 = crisp white glow, 75+ = warm cream glow)
     val hsl: Map<HslColorBand, HslBandAdjustment> = emptyMap(),
     val curves: CurveChannelData = CurveChannelData(),
     val colorWheels: ColorWheelsData = ColorWheelsData()
@@ -124,6 +130,10 @@ data class ColorAdjustParams(
             abs(clarity) < 0.1f &&
             abs(fade) < 0.1f &&
             abs(grain) < 0.1f &&
+            hdr < 0.1f &&
+            bloom < 0.1f &&
+            blur < 0.1f &&
+            rgbShift < 0.1f &&
             hsl.values.all { it.isNeutral() } &&
             curves.isNeutral() &&
             colorWheels.isNeutral()
@@ -135,13 +145,17 @@ data class ColorAdjustParams(
             sharpen >= 0.2f ||
             abs(clarity) >= 0.2f ||
             grain >= 0.2f ||
+            hdr >= 0.2f ||
+            bloom >= 0.2f ||
+            blur >= 0.2f ||
+            rgbShift >= 0.2f ||
             hsl.values.any { !it.isNeutral() } ||
             !curves.isNeutral() ||
             !colorWheels.isNeutral()
     }
 
     fun signatureKey(): String {
-        val sb = StringBuilder(96)
+        val sb = StringBuilder(112)
         sb.append(brightness.roundToInt()).append('_')
             .append(contrast.roundToInt()).append('_')
             .append(saturation.roundToInt()).append('_')
@@ -152,7 +166,13 @@ data class ColorAdjustParams(
             .append(sharpen.roundToInt()).append('_')
             .append(clarity.roundToInt()).append('_')
             .append(fade.roundToInt()).append('_')
-            .append(grain.roundToInt())
+            .append(grain.roundToInt()).append('_')
+            .append(hdr.roundToInt()).append('_')
+            .append(bloom.roundToInt()).append('_')
+            .append(blur.roundToInt()).append('_')
+            .append(rgbShift.roundToInt()).append('_')
+            .append(rgbCyan.roundToInt()).append('_')
+            .append(bloomWarmth.roundToInt())
         if (hsl.values.any { !it.isNeutral() }) {
             sb.append("|hsl:")
             HslColorBand.entries.forEach { b ->
@@ -171,6 +191,106 @@ data class ColorAdjustParams(
             sb.append("|whl:").append(colorWheels.hashCode())
         }
         return sb.toString()
+    }
+}
+
+/**
+ * Calibrated one-tap Adjustment looks matched directly against the user's reference frames:
+ * - CC 1 ("ONLY HDR"): bright HDR micro-contrast + crisp hair/fabric detail + white highlight bloom + vivid blue preserved
+ * - CC 2 ("HDR + RGB"): CC 1 HDR & white bloom + RGB channel shift turning blue background into emerald-teal
+ * - CC 3 ("HDR + RGB + COLOR"): crisp HDR + softer warm cream bloom + dark cyan-teal shadows + warm peachy skin grade
+ * - HDR ("4K Detail"): clean dual-scale HDR local contrast + strong edge sharpen + balanced tonal lift with zero haze
+ */
+enum class AdjustmentLookPreset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val baseParams: ColorAdjustParams
+) {
+    CC1(
+        id = "CC 1",
+        label = "CC 1",
+        subtitle = "ONLY HDR",
+        baseParams = ColorAdjustParams(
+            exposure = 7f,
+            contrast = 3f,
+            saturation = 6f,
+            highlights = 10f,
+            shadows = 3f,
+            sharpen = 32f,
+            hdr = 34f,
+            bloom = 56f,
+            bloomWarmth = 0f
+        )
+    ),
+    CC2(
+        id = "CC 2",
+        label = "CC 2",
+        subtitle = "HDR + RGB",
+        baseParams = ColorAdjustParams(
+            exposure = 7f,
+            contrast = 4f,
+            saturation = -10f,
+            highlights = 10f,
+            shadows = 3f,
+            sharpen = 30f,
+            hdr = 32f,
+            bloom = 56f,
+            bloomWarmth = 0f,
+            rgbShift = 100f,
+            rgbCyan = 0f,
+            colorWheels = ColorWheelsData(
+                shadows = ColorWheelZone(tintX = -0.09f, tintY = 0.08f, luminance = 0f)
+            )
+        )
+    ),
+    CC3(
+        id = "CC 3",
+        label = "CC 3",
+        subtitle = "HDR + RGB + COLOR",
+        baseParams = ColorAdjustParams(
+            exposure = 4f,
+            contrast = 2f,
+            saturation = 4f,
+            temperature = 8f,
+            highlights = 4f,
+            shadows = 1f,
+            sharpen = 28f,
+            hdr = 30f,
+            bloom = 28f,
+            bloomWarmth = 75f,
+            rgbShift = 100f,
+            rgbCyan = 45f,
+            hsl = mapOf(
+                HslColorBand.ORANGE to HslBandAdjustment(hue = -4f, saturation = 20f, luminance = 5f),
+                HslColorBand.RED to HslBandAdjustment(hue = 2f, saturation = 10f, luminance = 2f)
+            ),
+            colorWheels = ColorWheelsData(
+                shadows = ColorWheelZone(tintX = -0.14f, tintY = 0.12f, luminance = 0f),
+                highlights = ColorWheelZone(tintX = 0.16f, tintY = -0.06f, luminance = 0f)
+            )
+        )
+    ),
+    HDR(
+        id = "HDR",
+        label = "HDR",
+        subtitle = "4K DETAIL",
+        baseParams = ColorAdjustParams(
+            exposure = 10f,
+            contrast = 2f,
+            saturation = 7f,
+            highlights = 6f,
+            shadows = 6f,
+            sharpen = 54f,
+            hdr = 52f,
+            bloom = 0f,
+            clarity = 10f
+        )
+    );
+
+    companion object {
+        fun fromId(id: String?): AdjustmentLookPreset? =
+            entries.find { it.id.equals(id, ignoreCase = true) }
     }
 }
 
@@ -210,6 +330,12 @@ object ColorAdjustmentEngine {
                 clarity = (acc.clarity + layer.clarity).coerceIn(-50f, 50f),
                 fade = (acc.fade + layer.fade).coerceIn(0f, 100f),
                 grain = (acc.grain + layer.grain).coerceIn(0f, 100f),
+                hdr = (acc.hdr + layer.hdr).coerceIn(0f, 100f),
+                bloom = (acc.bloom + layer.bloom).coerceIn(0f, 100f),
+                blur = (acc.blur + layer.blur).coerceIn(0f, 100f),
+                rgbShift = (acc.rgbShift + layer.rgbShift).coerceIn(0f, 100f),
+                rgbCyan = if (layer.rgbShift > 0.1f) layer.rgbCyan.coerceIn(0f, 100f) else acc.rgbCyan,
+                bloomWarmth = if (layer.bloom > 0.1f) layer.bloomWarmth.coerceIn(0f, 100f) else acc.bloomWarmth,
                 hsl = mergedHsl,
                 curves = when {
                     layer.curves.isNeutral() -> acc.curves
@@ -376,6 +502,8 @@ object ColorAdjustmentEngine {
         val fadeScale = 1f - fadeNorm * 0.18f
         val highlightsAmt = (params.highlights / 50f).coerceIn(-1f, 1f) * 0.36f
         val shadowsAmt = (params.shadows / 50f).coerceIn(-1f, 1f) * 0.38f
+        val rgbShiftAmt = (params.rgbShift / 100f).coerceIn(0f, 1f)
+        val rgbCyanNorm = (params.rgbCyan / 100f).coerceIn(0f, 1f)
 
         val hasHsl = params.hsl.values.any { !it.isNeutral() }
         val hasCurves = !params.curves.isNeutral()
@@ -466,6 +594,22 @@ object ColorAdjustmentEngine {
                 b = (b + db).coerceIn(0f, 1f)
             }
 
+            // RGB Blue -> Emerald / Teal Channel Shift (used by CC 2 & CC 3)
+            if (rgbShiftAmt > 0.004f) {
+                val blueExcess = ((b - max(r, g * 0.85f)) * 1.45f).coerceIn(0f, 1f)
+                if (blueExcess > 0.01f) {
+                    val amt = blueExcess * rgbShiftAmt
+                    val gAdd = 0.045f - 0.025f * rgbCyanNorm
+                    val bKeep = 0.145f + 0.035f * rgbCyanNorm
+                    val newR = r * (1f - 0.35f * amt)
+                    val newG = g * (1f - 0.12f * amt) + b * (gAdd * amt)
+                    val newB = b * (1f - (1f - bKeep) * amt)
+                    r = newR.coerceIn(0f, 1f)
+                    g = newG.coerceIn(0f, 1f)
+                    b = newB.coerceIn(0f, 1f)
+                }
+            }
+
             // Saturation
             if (satFactor != 1f) {
                 val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
@@ -505,45 +649,162 @@ object ColorAdjustmentEngine {
             pixels[i] = (a shl 24) or (rInt shl 16) or (gInt shl 8) or bInt
         }
 
-        // Pass 2: Clarity (midtone local contrast) & Sharpen (edge definition)
+        // Pass 2: Dual-scale HDR local micro-contrast + Clarity + Fine Edge Sharpen
+        val hdrAmt = (params.hdr / 100f).coerceIn(0f, 1f) * 1.35f
         val sharpenAmt = (params.sharpen / 100f).coerceIn(0f, 1f) * 1.4f
         val clarityAmt = (params.clarity / 50f).coerceIn(-1f, 1f) * 0.85f
-        if ((sharpenAmt >= 0.01f || abs(clarityAmt) >= 0.01f) && w >= 3 && h >= 3) {
+        if ((hdrAmt >= 0.01f || sharpenAmt >= 0.01f || abs(clarityAmt) >= 0.01f) && w >= 3 && h >= 3) {
             val copy = pixels.copyOf()
-            for (y in 1 until h - 1) {
+            val hdrBlur = if (hdrAmt >= 0.01f) {
+                val hdrRadius = max(2, (min(w, h) * 0.008f).roundToInt()).coerceAtMost(8)
+                separableBoxBlurArgb(copy, w, h, hdrRadius)
+            } else null
+
+            for (y in 0 until h) {
                 val rowOff = y * w
-                for (x in 1 until w - 1) {
+                val isBorderY = y == 0 || y == h - 1
+                for (x in 0 until w) {
                     val idx = rowOff + x
                     val cPx = copy[idx]
                     val a = (cPx ushr 24) and 0xFF
                     if (a == 0) continue
 
-                    val top = copy[idx - w]
-                    val bot = copy[idx + w]
-                    val lft = copy[idx - 1]
-                    val rgt = copy[idx + 1]
-
                     val cr = (cPx ushr 16) and 0xFF
                     val cg = (cPx ushr 8) and 0xFF
                     val cb = cPx and 0xFF
-
-                    val avgR = (((top ushr 16) and 0xFF) + ((bot ushr 16) and 0xFF) + ((lft ushr 16) and 0xFF) + ((rgt ushr 16) and 0xFF)) * 0.25f
-                    val avgG = (((top ushr 8) and 0xFF) + ((bot ushr 8) and 0xFF) + ((lft ushr 8) and 0xFF) + ((rgt ushr 8) and 0xFF)) * 0.25f
-                    val avgB = ((top and 0xFF) + (bot and 0xFF) + (lft and 0xFF) + (rgt and 0xFF)) * 0.25f
-
                     val lumaNorm = (0.2126f * cr + 0.7152f * cg + 0.0722f * cb) / 255f
-                    val midWeight = 4f * lumaNorm * (1f - lumaNorm)
-                    val boost = sharpenAmt + clarityAmt * midWeight
 
-                    val nr = (cr + (cr - avgR) * boost).roundToInt().coerceIn(0, 255)
-                    val ng = (cg + (cg - avgG) * boost).roundToInt().coerceIn(0, 255)
-                    val nb = (cb + (cb - avgB) * boost).roundToInt().coerceIn(0, 255)
+                    var dr = 0f
+                    var dg = 0f
+                    var db = 0f
+
+                    if (hdrBlur != null) {
+                        val bPx = hdrBlur[idx]
+                        val br = (bPx ushr 16) and 0xFF
+                        val bg = (bPx ushr 8) and 0xFF
+                        val bb = bPx and 0xFF
+                        val hdrWeight = hdrAmt * (0.45f + 0.55f * (4f * lumaNorm * (1f - lumaNorm)))
+                        dr += (cr - br) * hdrWeight
+                        dg += (cg - bg) * hdrWeight
+                        db += (cb - bb) * hdrWeight
+                    }
+
+                    if (!isBorderY && x > 0 && x < w - 1 && (sharpenAmt >= 0.01f || abs(clarityAmt) >= 0.01f)) {
+                        val top = copy[idx - w]
+                        val bot = copy[idx + w]
+                        val lft = copy[idx - 1]
+                        val rgt = copy[idx + 1]
+                        val avgR = (((top ushr 16) and 0xFF) + ((bot ushr 16) and 0xFF) + ((lft ushr 16) and 0xFF) + ((rgt ushr 16) and 0xFF)) * 0.25f
+                        val avgG = (((top ushr 8) and 0xFF) + ((bot ushr 8) and 0xFF) + ((lft ushr 8) and 0xFF) + ((rgt ushr 8) and 0xFF)) * 0.25f
+                        val avgB = ((top and 0xFF) + (bot and 0xFF) + (lft and 0xFF) + (rgt and 0xFF)) * 0.25f
+                        val midWeight = 4f * lumaNorm * (1f - lumaNorm)
+                        val boost = sharpenAmt + clarityAmt * midWeight
+                        dr += (cr - avgR) * boost
+                        dg += (cg - avgG) * boost
+                        db += (cb - avgB) * boost
+                    }
+
+                    val nr = (cr + dr).roundToInt().coerceIn(0, 255)
+                    val ng = (cg + dg).roundToInt().coerceIn(0, 255)
+                    val nb = (cb + db).roundToInt().coerceIn(0, 255)
                     pixels[idx] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
                 }
             }
         }
 
-        // Pass 3: Particles / Film Grain
+        // Pass 3: Highlight Bloom / Soft White or Warm Glow (downsampled 2-pass separable box blur)
+        val bloomAmt = (params.bloom / 100f).coerceIn(0f, 1f) * 0.88f
+        if (bloomAmt >= 0.01f && w >= 4 && h >= 4) {
+            val bwNorm = (params.bloomWarmth / 100f).coerceIn(0f, 1f)
+            val ds = max(1, (min(w, h) / 140f).roundToInt()).coerceAtMost(4)
+            val sw = max(2, w / ds)
+            val sh = max(2, h / ds)
+            val brightSmall = IntArray(sw * sh)
+            for (sy in 0 until sh) {
+                val srcY = ((sy * h) / sh).coerceIn(0, h - 1)
+                val srcRow = srcY * w
+                val dstRow = sy * sw
+                for (sx in 0 until sw) {
+                    val srcX = ((sx * w) / sw).coerceIn(0, w - 1)
+                    val px = pixels[srcRow + srcX]
+                    val r = ((px ushr 16) and 0xFF) / 255f
+                    val g = ((px ushr 8) and 0xFF) / 255f
+                    val b = (px and 0xFF) / 255f
+                    val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                    val t = ((luma - 0.46f) / 0.54f).coerceIn(0f, 1f)
+                    val wt = t * t * (3f - 2f * t)
+                    if (wt > 0.002f) {
+                        val gr = ((r * (1f - 0.25f * bwNorm) + 0.14f * bwNorm) * wt + luma * wt * 0.55f * (1f + 0.12f * bwNorm)).coerceIn(0f, 1f)
+                        val gg = (g * wt + luma * wt * 0.55f * (1f + 0.02f * bwNorm)).coerceIn(0f, 1f)
+                        val gb = (b * (1f - 0.25f * bwNorm) * wt + luma * wt * 0.55f * (1f - 0.18f * bwNorm)).coerceIn(0f, 1f)
+                        brightSmall[dstRow + sx] =
+                            (0xFF shl 24) or
+                                ((gr * 255f).roundToInt() shl 16) or
+                                ((gg * 255f).roundToInt() shl 8) or
+                                (gb * 255f).roundToInt()
+                    }
+                }
+            }
+            val rad = max(3, (min(sw, sh) * 0.055f).roundToInt()).coerceAtMost(14)
+            val pass1 = separableBoxBlurArgb(brightSmall, sw, sh, rad)
+            val glowSmall = separableBoxBlurArgb(pass1, sw, sh, rad)
+            // Screen-blend upsampled glow onto full-res pixels
+            for (y in 0 until h) {
+                val fy = (y * (sh - 1)).toFloat() / max(1, h - 1)
+                val y0 = fy.toInt().coerceIn(0, sh - 1)
+                val y1 = (y0 + 1).coerceAtMost(sh - 1)
+                val wy = fy - y0
+                val rowOff = y * w
+                for (x in 0 until w) {
+                    val idx = rowOff + x
+                    val px = pixels[idx]
+                    val a = (px ushr 24) and 0xFF
+                    if (a == 0) continue
+                    val fx = (x * (sw - 1)).toFloat() / max(1, w - 1)
+                    val x0 = fx.toInt().coerceIn(0, sw - 1)
+                    val x1 = (x0 + 1).coerceAtMost(sw - 1)
+                    val wx = fx - x0
+                    val g00 = glowSmall[y0 * sw + x0]
+                    val g10 = glowSmall[y0 * sw + x1]
+                    val g01 = glowSmall[y1 * sw + x0]
+                    val g11 = glowSmall[y1 * sw + x1]
+                    val gr = bilinearChannel(g00, g10, g01, g11, 16, wx, wy) * bloomAmt
+                    val gg = bilinearChannel(g00, g10, g01, g11, 8, wx, wy) * bloomAmt
+                    val gb = bilinearChannel(g00, g10, g01, g11, 0, wx, wy) * bloomAmt
+                    val r = ((px ushr 16) and 0xFF) / 255f
+                    val g = ((px ushr 8) and 0xFF) / 255f
+                    val b = (px and 0xFF) / 255f
+                    val nr = (1f - (1f - r) * (1f - gr)).coerceIn(0f, 1f)
+                    val ng = (1f - (1f - g) * (1f - gg)).coerceIn(0f, 1f)
+                    val nb = (1f - (1f - b) * (1f - gb)).coerceIn(0f, 1f)
+                    pixels[idx] = (a shl 24) or
+                        ((nr * 255f).roundToInt() shl 16) or
+                        ((ng * 255f).roundToInt() shl 8) or
+                        (nb * 255f).roundToInt()
+                }
+            }
+        }
+
+        // Pass 4: Soft Blur (downsampled 2-pass separable box blur for smooth dreamy look)
+        val blurNorm = (params.blur / 100f).coerceIn(0f, 1f)
+        if (blurNorm >= 0.01f && w >= 4 && h >= 4) {
+            val blurRadius = max(1, (min(w, h) * 0.032f * blurNorm).roundToInt()).coerceAtMost(24)
+            val pass1 = separableBoxBlurArgb(pixels, w, h, blurRadius)
+            val blurred = separableBoxBlurArgb(pass1, w, h, blurRadius)
+            val mix = blurNorm.coerceIn(0f, 1f)
+            for (i in 0 until total) {
+                val px = pixels[i]
+                val a = (px ushr 24) and 0xFF
+                if (a == 0) continue
+                val bp = blurred[i]
+                val nr = ((((px ushr 16) and 0xFF) * (1f - mix)) + (((bp ushr 16) and 0xFF) * mix)).roundToInt().coerceIn(0, 255)
+                val ng = ((((px ushr 8) and 0xFF) * (1f - mix)) + (((bp ushr 8) and 0xFF) * mix)).roundToInt().coerceIn(0, 255)
+                val nb = (((px and 0xFF) * (1f - mix)) + ((bp and 0xFF) * mix)).roundToInt().coerceIn(0, 255)
+                pixels[i] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+            }
+        }
+
+        // Pass 5: Particles / Film Grain
         val grainStrength = (params.grain / 100f).coerceIn(0f, 1f) * 34f
         if (grainStrength >= 0.4f) {
             var state = (frameSeed * 747796405) xor 0x2C1B3C6D
@@ -657,6 +918,29 @@ object ColorAdjustmentEngine {
         val scaledHsl = base.hsl.mapValues { (_, v) ->
             HslBandAdjustment(v.hue * factor, v.saturation * factor, v.luminance * factor)
         }
+        val scaledCurves = if (base.curves.isNeutral()) CurveChannelData() else CurveChannelData(
+            rgb = lerpCurvePoints(base.curves.rgb, factor),
+            red = lerpCurvePoints(base.curves.red, factor),
+            green = lerpCurvePoints(base.curves.green, factor),
+            blue = lerpCurvePoints(base.curves.blue, factor)
+        )
+        val scaledWheels = if (base.colorWheels.isNeutral()) ColorWheelsData() else ColorWheelsData(
+            shadows = ColorWheelZone(
+                base.colorWheels.shadows.tintX * factor,
+                base.colorWheels.shadows.tintY * factor,
+                base.colorWheels.shadows.luminance * factor
+            ),
+            midtones = ColorWheelZone(
+                base.colorWheels.midtones.tintX * factor,
+                base.colorWheels.midtones.tintY * factor,
+                base.colorWheels.midtones.luminance * factor
+            ),
+            highlights = ColorWheelZone(
+                base.colorWheels.highlights.tintX * factor,
+                base.colorWheels.highlights.tintY * factor,
+                base.colorWheels.highlights.luminance * factor
+            )
+        )
         return ColorAdjustParams(
             brightness = (base.brightness * factor).coerceIn(-50f, 50f),
             contrast = (base.contrast * factor).coerceIn(-50f, 50f),
@@ -669,8 +953,98 @@ object ColorAdjustmentEngine {
             clarity = (base.clarity * factor).coerceIn(-50f, 50f),
             fade = (base.fade * factor).coerceIn(0f, 100f),
             grain = (base.grain * factor).coerceIn(0f, 100f),
-            hsl = scaledHsl
+            hdr = (base.hdr * factor).coerceIn(0f, 100f),
+            bloom = (base.bloom * factor).coerceIn(0f, 100f),
+            blur = (base.blur * factor).coerceIn(0f, 100f),
+            rgbShift = (base.rgbShift * factor).coerceIn(0f, 100f),
+            rgbCyan = base.rgbCyan.coerceIn(0f, 100f),
+            bloomWarmth = base.bloomWarmth.coerceIn(0f, 100f),
+            hsl = scaledHsl,
+            curves = scaledCurves,
+            colorWheels = scaledWheels
         )
+    }
+
+    private fun lerpCurvePoints(points: List<CurvePoint>, factor: Float): List<CurvePoint> =
+        points.map { p -> CurvePoint(p.x, (p.x + (p.y - p.x) * factor).coerceIn(0f, 1f)) }
+
+    private fun bilinearChannel(
+        c00: Int,
+        c10: Int,
+        c01: Int,
+        c11: Int,
+        shift: Int,
+        wx: Float,
+        wy: Float
+    ): Float {
+        val v00 = (c00 ushr shift) and 0xFF
+        val v10 = (c10 ushr shift) and 0xFF
+        val v01 = (c01 ushr shift) and 0xFF
+        val v11 = (c11 ushr shift) and 0xFF
+        val top = v00 + (v10 - v00) * wx
+        val bot = v01 + (v11 - v01) * wx
+        return (top + (bot - top) * wy) / 255f
+    }
+
+    private fun separableBoxBlurArgb(src: IntArray, w: Int, h: Int, radius: Int): IntArray {
+        if (radius <= 0 || w <= 1 || h <= 1) return src.copyOf()
+        val r = radius.coerceAtMost(max(1, min(w, h) - 1))
+        val tmp = IntArray(w * h)
+        val out = IntArray(w * h)
+        val window = 2 * r + 1
+
+        // Horizontal sliding-window pass
+        for (y in 0 until h) {
+            val rowOff = y * w
+            var sr = 0
+            var sg = 0
+            var sb = 0
+            for (dx in -r..r) {
+                val cx = dx.coerceIn(0, w - 1)
+                val p = src[rowOff + cx]
+                sr += (p ushr 16) and 0xFF
+                sg += (p ushr 8) and 0xFF
+                sb += p and 0xFF
+            }
+            for (x in 0 until w) {
+                val a = (src[rowOff + x] ushr 24) and 0xFF
+                tmp[rowOff + x] = (a shl 24) or ((sr / window) shl 16) or ((sg / window) shl 8) or (sb / window)
+                val xo = (x - r).coerceIn(0, w - 1)
+                val xi = (x + r + 1).coerceIn(0, w - 1)
+                val po = src[rowOff + xo]
+                val pi = src[rowOff + xi]
+                sr += ((pi ushr 16) and 0xFF) - ((po ushr 16) and 0xFF)
+                sg += ((pi ushr 8) and 0xFF) - ((po ushr 8) and 0xFF)
+                sb += (pi and 0xFF) - (po and 0xFF)
+            }
+        }
+
+        // Vertical sliding-window pass
+        for (x in 0 until w) {
+            var sr = 0
+            var sg = 0
+            var sb = 0
+            for (dy in -r..r) {
+                val cy = dy.coerceIn(0, h - 1)
+                val p = tmp[cy * w + x]
+                sr += (p ushr 16) and 0xFF
+                sg += (p ushr 8) and 0xFF
+                sb += p and 0xFF
+            }
+            for (y in 0 until h) {
+                val idx = y * w + x
+                val a = (tmp[idx] ushr 24) and 0xFF
+                out[idx] = (a shl 24) or ((sr / window) shl 16) or ((sg / window) shl 8) or (sb / window)
+                val yo = (y - r).coerceIn(0, h - 1)
+                val yi = (y + r + 1).coerceIn(0, h - 1)
+                val po = tmp[yo * w + x]
+                val pi = tmp[yi * w + x]
+                sr += ((pi ushr 16) and 0xFF) - ((po ushr 16) and 0xFF)
+                sg += ((pi ushr 8) and 0xFF) - ((po ushr 8) and 0xFF)
+                sb += (pi and 0xFF) - (po and 0xFF)
+            }
+        }
+        return out
     }
 
     private fun wheelTintRgb(zone: ColorWheelZone): FloatArray {
@@ -808,6 +1182,12 @@ object ColorAdjustmentEngine {
             put("clarity", params.clarity.toDouble())
             put("fade", params.fade.toDouble())
             put("grain", params.grain.toDouble())
+            put("hdr", params.hdr.toDouble())
+            put("bloom", params.bloom.toDouble())
+            put("blur", params.blur.toDouble())
+            put("rgbShift", params.rgbShift.toDouble())
+            put("rgbCyan", params.rgbCyan.toDouble())
+            put("bloomWarmth", params.bloomWarmth.toDouble())
             if (params.hsl.values.any { !it.isNeutral() }) {
                 val hslObj = JSONObject()
                 params.hsl.forEach { (band, adj) ->
@@ -889,6 +1269,12 @@ object ColorAdjustmentEngine {
                 clarity = obj.optDouble("clarity", 0.0).toFloat(),
                 fade = obj.optDouble("fade", 0.0).toFloat(),
                 grain = obj.optDouble("grain", 0.0).toFloat(),
+                hdr = obj.optDouble("hdr", 0.0).toFloat(),
+                bloom = obj.optDouble("bloom", 0.0).toFloat(),
+                blur = obj.optDouble("blur", 0.0).toFloat(),
+                rgbShift = obj.optDouble("rgbShift", 0.0).toFloat(),
+                rgbCyan = obj.optDouble("rgbCyan", 0.0).toFloat(),
+                bloomWarmth = obj.optDouble("bloomWarmth", 0.0).toFloat(),
                 hsl = hslMap,
                 curves = curves,
                 colorWheels = wheels

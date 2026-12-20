@@ -23,6 +23,7 @@ import com.example.ui.screens.EditorStateHolder
 import com.example.ui.screens.TimelineClip
 import com.example.ui.screens.VideoEditorState
 import com.example.ui.theme.MyApplicationTheme
+import com.example.utils.AdjustmentLookPreset
 import com.example.utils.ColorAdjustParams
 import com.example.utils.ColorAdjustmentEngine
 import com.example.utils.ColorWheelZone
@@ -363,5 +364,165 @@ class AdjustmentWorkflowTest {
         // Confirm closes with callback
         composeTestRule.onNodeWithTag("adjust_confirm_button").performClick()
         assertTrue(confirmed)
+    }
+
+    @Test
+    fun `cc1 cc2 cc3 hdr bloom blur and rgb shift match calibrated visual behavior and persist cleanly`() {
+        // Build a synthetic test frame with pure blue background (top-left), skin-toned patch (center),
+        // bright highlight edge (right), and sharp checkerboard edge (bottom)
+        val w = 64
+        val h = 64
+        val src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val c = when {
+                    y < 20 && x < 24 -> Color.rgb(2, 24, 165) // Electric blue background (like NO CC)
+                    y in 20..38 && x in 20..40 -> Color.rgb(132, 110, 96) // Skin midtone
+                    y in 24..40 && x in 46..58 -> Color.rgb(235, 238, 240) // Bright highlight for bloom
+                    y >= 46 -> if (((x / 2) + (y / 2)) % 2 == 0) Color.rgb(55, 55, 55) else Color.rgb(115, 115, 115) // Texture edge
+                    else -> Color.rgb(42, 46, 52) // Dark shadow surround next to bright highlight
+                }
+                src.setPixel(x, y, c)
+            }
+        }
+
+        fun edgeScore(bmp: Bitmap): Double {
+            var sum = 0.0
+            var cnt = 0
+            for (y in 47 until 62) {
+                for (x in 2 until 62) {
+                    val p = bmp.getPixel(x, y)
+                    val pR = bmp.getPixel(x + 1, y)
+                    val l = 0.2126 * Color.red(p) + 0.7152 * Color.green(p) + 0.0722 * Color.blue(p)
+                    val lR = 0.2126 * Color.red(pR) + 0.7152 * Color.green(pR) + 0.0722 * Color.blue(pR)
+                    sum += kotlin.math.abs(lR - l)
+                    cnt++
+                }
+            }
+            return sum / cnt
+        }
+
+        val srcEdge = edgeScore(src)
+        val cc1 = ColorAdjustmentEngine.applyAdjustmentsToBitmap(src, AdjustmentLookPreset.CC1.baseParams)
+        val cc2 = ColorAdjustmentEngine.applyAdjustmentsToBitmap(src, AdjustmentLookPreset.CC2.baseParams)
+        val cc3 = ColorAdjustmentEngine.applyAdjustmentsToBitmap(src, AdjustmentLookPreset.CC3.baseParams)
+        val hdr = ColorAdjustmentEngine.applyAdjustmentsToBitmap(src, AdjustmentLookPreset.HDR.baseParams)
+
+        // CC 1 preserves electric blue background, boosts edge sharpness & adds highlight bloom halo beside bright patch
+        val cc1Blue = cc1.getPixel(10, 10)
+        assertTrue("CC1 must keep blue background strong (B=${Color.blue(cc1Blue)})", Color.blue(cc1Blue) > 150)
+        assertTrue("CC1 must sharpen edges (${edgeScore(cc1)} vs $srcEdge)", edgeScore(cc1) > srcEdge * 1.15)
+        val haloSrc = src.getPixel(44, 32)
+        val haloCc1 = cc1.getPixel(44, 32)
+        assertTrue("CC1 must bloom bright halo onto neighbor pixel (${Color.red(haloCc1)} vs ${Color.red(haloSrc)})",
+            Color.red(haloCc1) > Color.red(haloSrc) + 10)
+
+        // CC 2 shifts electric blue background sharply into emerald-teal
+        val cc2Blue = cc2.getPixel(10, 10)
+        assertTrue("CC2 must drastically reduce pure blue channel (B=${Color.blue(cc2Blue)})", Color.blue(cc2Blue) < 60)
+        assertTrue("CC2 must keep emerald/green >= blue (G=${Color.green(cc2Blue)}, B=${Color.blue(cc2Blue)})",
+            Color.green(cc2Blue) >= Color.blue(cc2Blue) - 8)
+
+        // CC 3 shifts blue background to moody dark teal AND warms skin tones vs CC 2
+        val cc3Blue = cc3.getPixel(10, 10)
+        assertTrue("CC3 must shift blue background dark teal (B=${Color.blue(cc3Blue)})", Color.blue(cc3Blue) < 65)
+        val skinCc2 = cc2.getPixel(30, 30)
+        val skinCc3 = cc3.getPixel(30, 30)
+        assertTrue("CC3 skin should be warmer (R-B) than CC2",
+            (Color.red(skinCc3) - Color.blue(skinCc3)) > (Color.red(skinCc2) - Color.blue(skinCc2)) + 10)
+
+        // HDR (4K DETAIL) delivers highest clean edge sharpness without blooming dark neighbor heavily
+        assertTrue("HDR 4K must strongly increase edge crispness (${edgeScore(hdr)} vs $srcEdge)",
+            edgeScore(hdr) > srcEdge * 1.35)
+        val haloHdr = hdr.getPixel(44, 32)
+        assertTrue("HDR 4K must stay haze-free compared to CC1 bloom (${Color.red(haloHdr)} vs ${Color.red(haloCc1)})",
+            Color.red(haloHdr) < Color.red(haloCc1) - 10)
+
+        // Standalone Soft Blur lowers edge sharpness
+        val blurred = ColorAdjustmentEngine.applyAdjustmentsToBitmap(src, ColorAdjustParams(blur = 85f))
+        assertTrue("Soft Blur must reduce edge contrast (${edgeScore(blurred)} vs $srcEdge)",
+            edgeScore(blurred) < srcEdge * 0.7)
+
+        // Intensity scaling smoothly interpolates new fields + wheels
+        val halfCc3 = ColorAdjustmentEngine.scaleParamsByIntensity(AdjustmentLookPreset.CC3.baseParams, 50f)
+        assertEquals(50f, halfCc3.rgbShift, 0.2f)
+        assertEquals(14f, halfCc3.bloom, 0.2f)
+        assertEquals(15f, halfCc3.hdr, 0.2f)
+        assertEquals(-0.07f, halfCc3.colorWheels.shadows.tintX, 0.01f)
+
+        // JSON round-trip preserves all new fields
+        val json = ColorAdjustmentEngine.toJson(AdjustmentLookPreset.CC3.baseParams.copy(blur = 18f))
+        val parsed = ColorAdjustmentEngine.fromJson(json)
+        assertEquals(100f, parsed.rgbShift, 0.1f)
+        assertEquals(45f, parsed.rgbCyan, 0.1f)
+        assertEquals(28f, parsed.bloom, 0.1f)
+        assertEquals(75f, parsed.bloomWarmth, 0.1f)
+        assertEquals(30f, parsed.hdr, 0.1f)
+        assertEquals(18f, parsed.blur, 0.1f)
+    }
+
+    @Test
+    fun `compose adjustment panel supports cc1 cc2 cc3 hdr looks with intensity and editable glow sharpen hdr shadow sliders`() {
+        val state = VideoEditorState()
+        val m1 = TimelineClip(id = "c1", trackType = "main", name = "Main1", startSecs = 0f, durationSecs = 5f)
+        state.mainClips = listOf(m1)
+        state.selectClip("main", "c1")
+        val holder = EditorStateHolder(state)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Box(modifier = Modifier.width(360.dp).height(283.dp)) {
+                    AdjustmentPanelView(
+                        state = holder,
+                        onClose = {},
+                        onApply = {}
+                    )
+                }
+            }
+        }
+
+        // Tap CC 1 -> applies CC 1 at 100% and opens look control pane
+        composeTestRule.onNodeWithTag("adjust_tool_cc1").performScrollTo().performClick()
+        assertEquals("CC 1", state.activeAdjustLookId)
+        assertEquals(56f, state.mainClips[0].colorAdjust.bloom, 0.5f)
+        composeTestRule.onNodeWithTag("adjust_look_pane").assertIsDisplayed()
+
+        // Scale CC 1 intensity down to 50%
+        composeTestRule.onNodeWithTag("adjust_look_intensity_slider").performSemanticsAction(SemanticsActions.SetProgress) {
+            it(50f)
+        }
+        assertEquals(28f, state.mainClips[0].colorAdjust.bloom, 0.5f)
+
+        // Directly tweak editable Glow slider inside CC 1 pane
+        composeTestRule.onNodeWithTag("adjust_look_glow_slider").performScrollTo()
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(72f) }
+        assertEquals(72f, state.mainClips[0].colorAdjust.bloom, 0.5f)
+
+        // Switch through CC 2, CC 3, HDR, Glow, Blur in the same tool strip
+        composeTestRule.onNodeWithTag("adjust_tool_cc2").performScrollTo().performClick()
+        assertEquals("CC 2", state.activeAdjustLookId)
+        assertEquals(100f, state.mainClips[0].colorAdjust.rgbShift, 0.5f)
+
+        composeTestRule.onNodeWithTag("adjust_tool_cc3").performScrollTo().performClick()
+        assertEquals("CC 3", state.activeAdjustLookId)
+        assertEquals(75f, state.mainClips[0].colorAdjust.bloomWarmth, 0.5f)
+
+        composeTestRule.onNodeWithTag("adjust_tool_hdr").performScrollTo().performClick()
+        assertEquals("HDR", state.activeAdjustLookId)
+        assertEquals(52f, state.mainClips[0].colorAdjust.hdr, 0.5f)
+        assertEquals(0f, state.mainClips[0].colorAdjust.bloom, 0.5f)
+
+        // Standalone Glow & Blur sliders
+        composeTestRule.onNodeWithTag("adjust_tool_glow").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("adjust_active_slider").performSemanticsAction(SemanticsActions.SetProgress) {
+            it(40f)
+        }
+        assertEquals(40f, state.mainClips[0].colorAdjust.bloom, 0.5f)
+
+        composeTestRule.onNodeWithTag("adjust_tool_blur").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("adjust_active_slider").performSemanticsAction(SemanticsActions.SetProgress) {
+            it(30f)
+        }
+        assertEquals(30f, state.mainClips[0].colorAdjust.blur, 0.5f)
     }
 }

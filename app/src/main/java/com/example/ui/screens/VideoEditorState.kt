@@ -537,6 +537,8 @@ public class VideoEditorState(
     var autoAdjustBaseParams by mutableStateOf<com.example.utils.ColorAdjustParams?>(null)
     var autoAdjustIntensity by mutableFloatStateOf(100f)
     var isAutoAdjustAnalyzing by mutableStateOf(false)
+    var activeAdjustLookId by mutableStateOf<String?>(null)
+    var activeAdjustLookIntensity by mutableFloatStateOf(100f)
     var customAdjustmentPresets by mutableStateOf<List<com.example.utils.SavedEffectPreset>>(emptyList())
 
     fun getActiveAdjustmentTargetClip(): TimelineClip? {
@@ -630,6 +632,8 @@ public class VideoEditorState(
         selectedClipId = newClip.id
         autoAdjustBaseParams = null
         autoAdjustIntensity = 100f
+        activeAdjustLookId = null
+        activeAdjustLookIntensity = 100f
         activeToolSetting = "Adjustment"
         beginToolSession("Adjustment")
         notify("Added Adjustment Layer '$name'")
@@ -669,6 +673,16 @@ public class VideoEditorState(
             "Clarity" -> cur.copy(clarity = 0f)
             "Fade" -> cur.copy(fade = 0f)
             "Particles" -> cur.copy(grain = 0f)
+            "HDR Detail" -> cur.copy(hdr = 0f)
+            "Glow" -> cur.copy(bloom = 0f, bloomWarmth = 0f)
+            "Blur" -> cur.copy(blur = 0f)
+            "CC 1", "CC 2", "CC 3", "HDR" -> {
+                if (activeAdjustLookId == subTool) {
+                    activeAdjustLookId = null
+                    activeAdjustLookIntensity = 100f
+                }
+                com.example.utils.ColorAdjustParams()
+            }
             "HSL" -> cur.copy(hsl = emptyMap())
             "Curves" -> cur.copy(curves = com.example.utils.CurveChannelData())
             "Color Wheels" -> cur.copy(colorWheels = com.example.utils.ColorWheelsData())
@@ -683,9 +697,34 @@ public class VideoEditorState(
         notify("Reset $subTool to 0")
     }
 
+    fun selectAdjustmentLook(lookId: String) {
+        val preset = com.example.utils.AdjustmentLookPreset.fromId(lookId) ?: return
+        activeAdjustSubTool = preset.id
+        autoAdjustBaseParams = null
+        autoAdjustIntensity = 100f
+        if (activeAdjustLookId != preset.id || getActiveAdjustmentParams().isNeutral()) {
+            activeAdjustLookId = preset.id
+            activeAdjustLookIntensity = 100f
+            applyColorAdjustParamsToTarget(preset.baseParams)
+            notify("${preset.label} (${preset.subtitle}) applied")
+        }
+    }
+
+    fun setActiveAdjustLookIntensityValue(intensityPct: Float) {
+        val lookId = activeAdjustLookId ?: activeAdjustSubTool
+        val preset = com.example.utils.AdjustmentLookPreset.fromId(lookId) ?: return
+        val clamped = intensityPct.coerceIn(0f, 100f)
+        activeAdjustLookId = preset.id
+        activeAdjustLookIntensity = clamped
+        val scaled = com.example.utils.ColorAdjustmentEngine.scaleParamsByIntensity(preset.baseParams, clamped)
+        applyColorAdjustParamsToTarget(scaled)
+    }
+
     fun resetAllActiveAdjustments() {
         autoAdjustBaseParams = null
         autoAdjustIntensity = 100f
+        activeAdjustLookId = null
+        activeAdjustLookIntensity = 100f
         isComparingAdjustmentOriginal = false
         applyColorAdjustParamsToTarget(com.example.utils.ColorAdjustParams())
         notify("All adjustments reset to 0")

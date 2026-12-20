@@ -19,11 +19,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.BlurCircular
+import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -32,8 +35,11 @@ import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Details
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Exposure
+import androidx.compose.material.icons.filled.FilterVintage
 import androidx.compose.material.icons.filled.Flare
 import androidx.compose.material.icons.filled.Grain
+import androidx.compose.material.icons.filled.HdrStrong
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -67,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.BgLight
 import com.example.ui.theme.LocalAppThemeState
+import com.example.utils.AdjustmentLookPreset
 import com.example.utils.ColorAdjustParams
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -79,11 +86,19 @@ private data class AdjustToolItem(
     val valueGetter: (ColorAdjustParams) -> Float = { 0f },
     val isEdited: (ColorAdjustParams) -> Boolean = { abs(valueGetter(it)) >= 0.5f },
     val minVal: Float = -50f,
-    val maxVal: Float = 50f
+    val maxVal: Float = 50f,
+    val isLookPreset: Boolean = false
 )
 
 private val adjustTools = listOf(
     AdjustToolItem("Auto", "Auto", "adjust_tool_auto", Icons.Default.AutoFixHigh, { 0f }, { false }, 0f, 100f),
+    AdjustToolItem("CC 1", "CC 1", "adjust_tool_cc1", Icons.Default.AutoAwesome, isEdited = { false }, isLookPreset = true),
+    AdjustToolItem("CC 2", "CC 2", "adjust_tool_cc2", Icons.Default.FilterVintage, isEdited = { false }, isLookPreset = true),
+    AdjustToolItem("CC 3", "CC 3", "adjust_tool_cc3", Icons.Default.ColorLens, isEdited = { false }, isLookPreset = true),
+    AdjustToolItem("HDR", "HDR", "adjust_tool_hdr", Icons.Default.HdrStrong, isEdited = { false }, isLookPreset = true),
+    AdjustToolItem("Glow", "Glow", "adjust_tool_glow", Icons.Default.LightMode, { it.bloom }, minVal = 0f, maxVal = 100f),
+    AdjustToolItem("HDR Detail", "HDR+", "adjust_tool_hdr_detail", Icons.Default.Flare, { it.hdr }, minVal = 0f, maxVal = 100f),
+    AdjustToolItem("Blur", "Blur", "adjust_tool_blur", Icons.Default.BlurOn, { it.blur }, minVal = 0f, maxVal = 100f),
     AdjustToolItem("Brightness", "Brightness", "adjust_tool_brightness", Icons.Default.Brightness6, { it.brightness }),
     AdjustToolItem("Contrast", "Contrast", "adjust_tool_contrast", Icons.Default.Contrast, { it.contrast }),
     AdjustToolItem("Saturation", "Saturation", "adjust_tool_saturation", Icons.Default.Palette, { it.saturation }),
@@ -211,7 +226,11 @@ fun AdjustmentPanelView(
         ) {
             adjustTools.forEach { tool ->
                 val isSelected = activeSubTool == tool.id
-                val isModified = if (tool.id == "Auto") state.autoAdjustBaseParams != null else tool.isEdited(params)
+                val isModified = when {
+                    tool.id == "Auto" -> state.autoAdjustBaseParams != null
+                    tool.isLookPreset -> state.activeAdjustLookId == tool.id
+                    else -> tool.isEdited(params)
+                }
                 Column(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -222,7 +241,13 @@ fun AdjustmentPanelView(
                             color = if (isSelected) accentColor else Color.Transparent,
                             shape = RoundedCornerShape(8.dp)
                         )
-                        .clickable { state.onActiveAdjustSubToolChange(tool.id) }
+                        .clickable {
+                            if (tool.isLookPreset) {
+                                state.onSelectAdjustmentLook(tool.id)
+                            } else {
+                                state.onActiveAdjustSubToolChange(tool.id)
+                            }
+                        }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                         .testTag(tool.testTag),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -259,6 +284,21 @@ fun AdjustmentPanelView(
                     subTextColor = subTextColor,
                     accentColor = accentColor
                 )
+                "CC 1", "CC 2", "CC 3", "HDR" -> {
+                    val preset = AdjustmentLookPreset.fromId(activeSubTool) ?: AdjustmentLookPreset.CC1
+                    LookPresetControlPane(
+                        preset = preset,
+                        intensityPct = if (state.activeAdjustLookId == preset.id) state.activeAdjustLookIntensity else 100f,
+                        params = params,
+                        onIntensityChange = state.onAdjustLookIntensityChange,
+                        onUpdateParams = state.onUpdateColorAdjustParams,
+                        onResetLook = { state.onResetSingleAdjust(preset.id) },
+                        onResetField = state.onResetSingleAdjust,
+                        textColor = textColor,
+                        subTextColor = subTextColor,
+                        accentColor = accentColor
+                    )
+                }
                 "HSL" -> HslControlsPane(
                     params = params,
                     onUpdateParams = state.onUpdateColorAdjustParams,
@@ -523,6 +563,9 @@ private fun ScalarAdjustSliderPane(
             "Clarity" -> "Shapes midtone local contrast for punchy or dreamy look."
             "Fade" -> "Lifts black floor for a matte film look."
             "Particles" -> "Adds subtle organic film grain across the frame."
+            "Glow" -> "Soft highlight bloom / white glow around bright edges (0..100)."
+            "HDR Detail" -> "Dual-scale 4K HDR micro-contrast and crisp edge clarity (0..100)."
+            "Blur" -> "Smooth dreamy softness across the image (0..100)."
             else -> "Neutral starts at 0. Drag slider or tap Reset for 0."
         }
         Text(
@@ -531,6 +574,180 @@ private fun ScalarAdjustSliderPane(
             color = subTextColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun LookPresetControlPane(
+    preset: AdjustmentLookPreset,
+    intensityPct: Float,
+    params: ColorAdjustParams,
+    onIntensityChange: (Float) -> Unit,
+    onUpdateParams: (ColorAdjustParams) -> Unit,
+    onResetLook: () -> Unit,
+    onResetField: (String) -> Unit,
+    textColor: Color,
+    subTextColor: Color,
+    accentColor: Color
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .testTag("adjust_look_pane"),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        // Header row: Look name + calibrated style badge + reset look
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = preset.label,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor
+                )
+                Text(
+                    text = preset.subtitle,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = subTextColor
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${intensityPct.roundToInt()}%",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = textColor,
+                    modifier = Modifier.testTag("adjust_look_intensity_value")
+                )
+                SingleResetIconButton(
+                    onClick = onResetLook,
+                    subTextColor = subTextColor,
+                    contentDesc = "Reset ${preset.label}"
+                )
+            }
+        }
+
+        // Primary look intensity bar (0..100%)
+        ThinSlider(
+            value = intensityPct.coerceIn(0f, 100f),
+            onValueChange = onIntensityChange,
+            valueRange = 0f..100f,
+            activeColor = accentColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("adjust_look_intensity_slider")
+        )
+
+        // Direct editable Glow, Sharpen, HDR & Shadows sliders
+        CompactLookSliderRow(
+            label = "Glow",
+            value = params.bloom,
+            valueRange = 0f..100f,
+            signed = false,
+            onValueChange = { onUpdateParams(params.copy(bloom = it.coerceIn(0f, 100f))) },
+            onReset = { onResetField("Glow") },
+            textColor = textColor,
+            subTextColor = subTextColor,
+            accentColor = accentColor,
+            sliderTag = "adjust_look_glow_slider"
+        )
+        CompactLookSliderRow(
+            label = "Sharpen",
+            value = params.sharpen,
+            valueRange = 0f..100f,
+            signed = false,
+            onValueChange = { onUpdateParams(params.copy(sharpen = it.coerceIn(0f, 100f))) },
+            onReset = { onResetField("Sharpen") },
+            textColor = textColor,
+            subTextColor = subTextColor,
+            accentColor = accentColor,
+            sliderTag = "adjust_look_sharpen_slider"
+        )
+        CompactLookSliderRow(
+            label = "HDR",
+            value = params.hdr,
+            valueRange = 0f..100f,
+            signed = false,
+            onValueChange = { onUpdateParams(params.copy(hdr = it.coerceIn(0f, 100f))) },
+            onReset = { onResetField("HDR Detail") },
+            textColor = textColor,
+            subTextColor = subTextColor,
+            accentColor = accentColor,
+            sliderTag = "adjust_look_hdr_slider"
+        )
+        CompactLookSliderRow(
+            label = "Shadows",
+            value = params.shadows,
+            valueRange = -50f..50f,
+            signed = true,
+            onValueChange = { onUpdateParams(params.copy(shadows = it.coerceIn(-50f, 50f))) },
+            onReset = { onResetField("Shadows") },
+            textColor = textColor,
+            subTextColor = subTextColor,
+            accentColor = accentColor,
+            sliderTag = "adjust_look_shadows_slider"
+        )
+    }
+}
+
+@Composable
+private fun CompactLookSliderRow(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    signed: Boolean,
+    onValueChange: (Float) -> Unit,
+    onReset: () -> Unit,
+    textColor: Color,
+    subTextColor: Color,
+    accentColor: Color,
+    sliderTag: String
+) {
+    val rounded = value.roundToInt()
+    val valueText = if (signed && rounded > 0) "+$rounded" else "$rounded"
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = subTextColor,
+            maxLines = 1,
+            modifier = Modifier.width(44.dp)
+        )
+        ThinSlider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            activeColor = accentColor,
+            modifier = Modifier
+                .weight(1f)
+                .testTag(sliderTag)
+        )
+        Text(
+            text = valueText,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            color = textColor,
+            modifier = Modifier.width(24.dp)
+        )
+        SingleResetIconButton(
+            onClick = onReset,
+            subTextColor = subTextColor,
+            contentDesc = "Reset $label"
         )
     }
 }
@@ -548,6 +765,9 @@ private fun applyScalarValue(params: ColorAdjustParams, toolId: String, newVal: 
         "Clarity" -> params.copy(clarity = newVal.coerceIn(-50f, 50f))
         "Fade" -> params.copy(fade = newVal.coerceIn(0f, 100f))
         "Particles" -> params.copy(grain = newVal.coerceIn(0f, 100f))
+        "HDR Detail" -> params.copy(hdr = newVal.coerceIn(0f, 100f))
+        "Glow" -> params.copy(bloom = newVal.coerceIn(0f, 100f))
+        "Blur" -> params.copy(blur = newVal.coerceIn(0f, 100f))
         else -> params
     }
 }

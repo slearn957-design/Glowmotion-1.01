@@ -787,6 +787,10 @@ public class EditorStateHolder(
     val onAutoAdjustIntensityChange: (Float) -> Unit = { backing.setAutoAdjustIntensityValue(it) }
     val isAutoAdjustAnalyzing: Boolean get() = backing.isAutoAdjustAnalyzing
     val autoAdjustBaseParams: com.example.utils.ColorAdjustParams? get() = backing.autoAdjustBaseParams
+    val activeAdjustLookId: String? get() = backing.activeAdjustLookId
+    val activeAdjustLookIntensity: Float get() = backing.activeAdjustLookIntensity
+    val onSelectAdjustmentLook: (String) -> Unit = { backing.selectAdjustmentLook(it) }
+    val onAdjustLookIntensityChange: (Float) -> Unit = { backing.setActiveAdjustLookIntensityValue(it) }
     val customAdjustmentPresets: List<com.example.utils.SavedEffectPreset> get() = backing.customAdjustmentPresets
     val onUpdateColorAdjustParams: (com.example.utils.ColorAdjustParams) -> Unit = {
         backing.applyColorAdjustParamsToTarget(it)
