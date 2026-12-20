@@ -248,6 +248,7 @@ public class EditorStateHolder(
     val aiCutoutTargetMode: String get() = backing.aiCutoutTargetMode
     val activeCutoutClip: TimelineClip? get() = backing.getActiveVisualClipForCutoutChroma()
     val aiCutoutActionMode: String get() = backing.aiCutoutActionMode
+    val aiCutoutEngine: String get() = backing.aiCutoutEngine
     val aiCutoutAnchorX: Float get() = backing.aiCutoutAnchorX
     val aiCutoutAnchorY: Float get() = backing.aiCutoutAnchorY
     val aiCutoutCustomPoints: List<CutoutPromptPoint> get() = backing.aiCutoutCustomPoints
@@ -263,6 +264,7 @@ public class EditorStateHolder(
     val cutoutBakeErrorMessage: String? get() = backing.cutoutBakeErrorMessage
     val onSelectCutoutTargetMode: (String) -> Unit = { backing.selectCutoutTargetMode(it) }
     val onSelectCutoutActionMode: (String) -> Unit = { backing.selectCutoutActionMode(it) }
+    val onSelectCutoutEngine: (String) -> Unit = { backing.selectCutoutEngine(it) }
     val onCutoutFeatherFinished: () -> Unit = { backing.detectCutoutPreviewMask() }
     val onCutoutObjectAdjustFinished: () -> Unit = { backing.detectCutoutPreviewMask() }
     val onApplyCutout: () -> Unit = { backing.applyCutoutAndBake() }
@@ -773,6 +775,34 @@ public class EditorStateHolder(
     }
     val onSwapLayerUp: (String?, String) -> Boolean = { cid, trackKey -> backing.swapLayerUp(cid, trackKey) }
     val onSwapLayerDown: (String?, String) -> Boolean = { cid, trackKey -> backing.swapLayerDown(cid, trackKey) }
+
+    // CapCut-style Color Adjustment & Adjustment Layer bindings
+    val adjustmentClips: List<TimelineClip> get() = backing.adjustmentClips
+    val activeAdjustTargetClip: TimelineClip? get() = backing.getActiveAdjustmentTargetClip()
+    val currentAdjustParams: com.example.utils.ColorAdjustParams get() = backing.getActiveAdjustmentParams()
+    val isComparingAdjustmentOriginal: Boolean get() = backing.isComparingAdjustmentOriginal
+    val activeAdjustSubTool: String get() = backing.activeAdjustSubTool
+    val onActiveAdjustSubToolChange: (String) -> Unit = { backing.activeAdjustSubTool = it }
+    val autoAdjustIntensity: Float get() = backing.autoAdjustIntensity
+    val onAutoAdjustIntensityChange: (Float) -> Unit = { backing.setAutoAdjustIntensityValue(it) }
+    val isAutoAdjustAnalyzing: Boolean get() = backing.isAutoAdjustAnalyzing
+    val autoAdjustBaseParams: com.example.utils.ColorAdjustParams? get() = backing.autoAdjustBaseParams
+    val customAdjustmentPresets: List<com.example.utils.SavedEffectPreset> get() = backing.customAdjustmentPresets
+    val onUpdateColorAdjustParams: (com.example.utils.ColorAdjustParams) -> Unit = {
+        backing.applyColorAdjustParamsToTarget(it)
+    }
+    val onTriggerAutoAdjust: () -> Unit = { backing.triggerAutoAdjust() }
+    val onAddAdjustmentLayer: () -> Unit = { backing.addAdjustmentLayerClip() }
+    val onApplyAdjustToAll: () -> Unit = { backing.applyCurrentAdjustmentsToAllMainClips() }
+    val onResetSingleAdjust: (String) -> Unit = { backing.resetSingleAdjustmentField(it) }
+    val onResetAllAdjust: () -> Unit = { backing.resetAllActiveAdjustments() }
+    val onSetComparingOriginal: (Boolean) -> Unit = { backing.isComparingAdjustmentOriginal = it }
+    val onRefreshAdjustmentPresets: (Context) -> Unit = { backing.refreshAdjustmentPresets(it) }
+    val onSaveAdjustmentPreset: (String) -> Unit = { backing.saveCurrentAdjustmentAsPreset(it) }
+    val onApplyAdjustmentPreset: (com.example.utils.SavedEffectPreset) -> Unit = {
+        backing.applySavedAdjustmentPreset(it)
+    }
+    val onDeleteAdjustmentPreset: (String) -> Unit = { backing.deleteSavedAdjustmentPreset(it) }
 }
 
 @Composable
@@ -1493,7 +1523,7 @@ fun PositionSettingsView(state: EditorStateHolder) {
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Scale: ${String.format(java.util.Locale.US, "%.2f", currentScale)}x", fontSize = 9.sp, color = subTextColor)
-                    Text("Pinch to zoom on canvas", fontSize = 8.sp, color = subTextColor)
+                    Text("Pinch or drag corners/edges on canvas", fontSize = 8.sp, color = subTextColor)
                 }
                 Slider(
                     value = currentScale,
@@ -4188,6 +4218,24 @@ fun CutoutSettingsView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = accentColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("cutout_engine_selector")
+                ) {
+                    Text(
+                        text = "SAM 3.1",
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .testTag("cutout_engine_sam3")
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
                 if (state.isCutoutBaking) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -4651,34 +4699,16 @@ fun MotionBlurSettingsView(state: EditorStateHolder) {
 }
 
 @Composable
-fun AdjustmentSettingsView(state: EditorStateHolder) {
-    val themeState = LocalAppThemeState.current
-    val isDark = MaterialTheme.colorScheme.background != BgLight
-    val textColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        Text("Primary Video Shader Color Levels:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = themeState.activeGlowColor)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("RGB Lighting Correction Centerpoint", fontSize = 10.sp, color = textColor)
-            Text("${state.colorBrightnessValue.toInt()}%", fontWeight = FontWeight.Bold, fontSize = 10.sp, color = Color(0xFFA78BFA))
-        }
-        ThinSlider(
-            value = state.colorBrightnessValue,
-            onValueChange = { state.onColorBrightnessValueChange(it) },
-            valueRange = 0f..100f,
-            activeColor = Color(0xFFA78BFA)
-        )
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Unsharp Mask High-pass Filter Factor", fontSize = 10.sp, color = textColor)
-            Text("${state.imageSharpnessValue.toInt()}%", fontWeight = FontWeight.Bold, fontSize = 10.sp, color = Color(0xFF38BDF8))
-        }
-        ThinSlider(
-            value = state.imageSharpnessValue,
-            onValueChange = { state.onImageSharpnessValueChange(it) },
-            valueRange = 0f..100f,
-            activeColor = Color(0xFF38BDF8)
-        )
-    }
+fun AdjustmentSettingsView(
+    state: EditorStateHolder,
+    onClose: () -> Unit = {},
+    onApply: () -> Unit = {}
+) {
+    AdjustmentPanelView(
+        state = state,
+        onClose = onClose,
+        onApply = onApply
+    )
 }
 
 @Composable
@@ -5566,8 +5596,13 @@ fun ToolSettingsDrawerContent(
     val isEffectOrFilterSubScreen = (activeToolSetting in listOf("Effect", "Effects", "Shake", "Blur") && state.activeEffectAdjustment != null) ||
             (activeToolSetting in listOf("Filter", "Filters", "Color Filter") && state.activeFilterAdjustment != null)
 
+    val isDedicatedCustomDrawer = activeToolSetting == "Motion Track" ||
+        activeToolSetting == "Motion Tracker" ||
+        activeToolSetting == "Cutout" ||
+        activeToolSetting == "Adjustment"
+
     Column(modifier = Modifier.fillMaxSize()) {
-        if (activeToolSetting != "Motion Track" && activeToolSetting != "Motion Tracker" && activeToolSetting != "Cutout" && !isEffectOrFilterSubScreen) {
+        if (!isDedicatedCustomDrawer && !isEffectOrFilterSubScreen) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -5596,12 +5631,13 @@ fun ToolSettingsDrawerContent(
             Divider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-        ) {
+        val contentContainerModifier = if (activeToolSetting == "Adjustment") {
+            Modifier.fillMaxWidth().weight(1f)
+        } else {
+            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+        }
+
+        Box(modifier = contentContainerModifier) {
             when (activeToolSetting) {
                 "Sound", "Volume", "Audio", "Voice Filter", "Pitch", "Enhance Voice", "Denoise", "Sound Settings" -> SoundSettingsView(state = state)
                 "Trim" -> TrimSettingsView(state = state)
@@ -5613,7 +5649,7 @@ fun ToolSettingsDrawerContent(
                 "Chroma", "Chroma Key", "Green Screen" -> ChromaSettingsView(state = state)
                 "Cutout" -> CutoutSettingsView(state = state, onClose = onClose)
                 "Motion Blur" -> MotionBlurSettingsView(state = state)
-                "Adjustment" -> AdjustmentSettingsView(state = state)
+                "Adjustment" -> AdjustmentSettingsView(state = state, onClose = onClose, onApply = onApply)
                 "Effect", "Effects", "Shake", "Blur" -> EffectSettingsView(state = state)
                 "Filter", "Filters", "Color Filter" -> FilterSettingsView(state = state)
                 "Mask" -> MaskSettingsView(state = state)
@@ -5637,9 +5673,8 @@ fun ToolSettingsDrawerContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        if (activeToolSetting != "Motion Track" && activeToolSetting != "Motion Tracker" && activeToolSetting != "Cutout") {
+        if (!isDedicatedCustomDrawer) {
+            Spacer(modifier = Modifier.height(6.dp))
             if (isEffectOrFilterSubScreen) {
                 Button(
                     onClick = {

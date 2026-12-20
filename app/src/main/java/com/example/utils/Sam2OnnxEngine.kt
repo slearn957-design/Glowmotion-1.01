@@ -107,7 +107,7 @@ data class Sam2FrameTrackingResult(
 )
 
 /**
- * Backend abstraction for the 5-graph EfficientTAM-Ti 512 (EdgeTAM/SAM 2 video segmentation) pipeline:
+ * Backend abstraction for the 5-graph SAM 3.1 / EfficientTAM-Ti 512 video segmentation pipeline:
  * 1) image_encoder.onnx (`vision_encoder`)
  * 2) prompt_encoder.onnx
  * 3) mask_decoder.onnx
@@ -254,7 +254,7 @@ class AndroidOrtSam2Backend(
 
     private val appContext: Context = context.applicationContext ?: context
     private val env: OrtEnvironment
-    private val cpuThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+    private val cpuThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
     private val availableProviders: EnumSet<OrtProvider>
 
     private val sessionLock = Any()
@@ -279,6 +279,12 @@ class AndroidOrtSam2Backend(
 
     @Volatile
     private var nnapiSanityChecked: Boolean = false
+
+    @Volatile
+    private var nnapiRunCount: Int = 0
+
+    @Volatile
+    private var nnapiSpeedChecked: Boolean = false
 
     @Volatile
     override var acceleratorStatus: String = "CPU"
@@ -311,6 +317,13 @@ class AndroidOrtSam2Backend(
     // Single reusable feature buffers (~2.1 MB total at 512x512 -> 32x32x256)
     private var reusableVisionFeatures: FloatArray? = null
     private var reusableVisionPos: FloatArray? = null
+
+    // Pooled decoder/memory scratch arrays to avoid multi-MB GC churn per frame
+    private var reusableCandidateMasks512: Array<FloatArray>? = null
+    private var reusableHeadPtrs256: Array<FloatArray>? = null
+    private var reusableMemFeatChw: FloatArray? = null
+    private var reusableMemPosChw: FloatArray? = null
+    private var reusableAttendOut: FloatArray? = null
 
     // Cached learned zero-prompt embeddings from prompt_encoder for mask tracking without click prompts
     private var cachedZeroSparseEmbed: FloatArray? = null
@@ -368,9 +381,10 @@ class AndroidOrtSam2Backend(
     private fun getOrOpenVisionEncoderLocked(): OrtSession {
         ensureOpenLocked()
         visionEncoder?.let { return it }
+        // NNAPI is deprecated on Android 15 (API 35+) and often falls back to slow subgraph partitioning
         val canTryNnapi = allowNnapiVision &&
             OrtProvider.NNAPI in availableProviders &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            Build.VERSION.SDK_INT in Build.VERSION_CODES.P..Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         val (vSession, vNnapi) = createVisionEncoderSession(useNnapiFp16 = canTryNnapi)
         visionEncoder = vSession
         visionUsesNnapi = vNnapi
@@ -385,7 +399,7 @@ class AndroidOrtSam2Backend(
         ensureOpenLocked()
         return promptEncoder ?: openOptimizedCpuGraph(
             artifactId = "prompt_encoder",
-            optLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT,
+            optLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
             shrinkArenaAfterRun = false
         ).also { promptEncoder = it }
     }
@@ -394,7 +408,7 @@ class AndroidOrtSam2Backend(
         ensureOpenLocked()
         return maskDecoder ?: openOptimizedCpuGraph(
             artifactId = "mask_decoder",
-            optLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT,
+            optLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
             shrinkArenaAfterRun = false
         ).also { maskDecoder = it }
     }
@@ -403,7 +417,7 @@ class AndroidOrtSam2Backend(
         ensureOpenLocked()
         return memoryEncoder ?: openOptimizedCpuGraph(
             artifactId = "memory_encoder",
-            optLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT,
+            optLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
             shrinkArenaAfterRun = true
         ).also { memoryEncoder = it }
     }
@@ -412,7 +426,7 @@ class AndroidOrtSam2Backend(
         ensureOpenLocked()
         return memoryAttention ?: openOptimizedCpuGraph(
             artifactId = "memory_attention",
-            optLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT,
+            optLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
             shrinkArenaAfterRun = true,
             dynamicShapes = true
         ).also { memoryAttention = it }
@@ -424,6 +438,9 @@ class AndroidOrtSam2Backend(
             memoryEncoder = null
             runCatching { memoryAttention?.close() }
             memoryAttention = null
+            reusableMemFeatChw = null
+            reusableMemPosChw = null
+            reusableAttendOut = null
         }
     }
 
@@ -438,7 +455,6 @@ class AndroidOrtSam2Backend(
             setInterOpNumThreads(1)
             setMemoryPatternOptimization(!dynamicShapes)
             setCPUArenaAllocator(!dynamicShapes)
-            runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
             runCatching { addConfigEntry("session.inter_op.allow_spinning", "0") }
             if (shrinkArenaAfterRun && !dynamicShapes) {
                 runCatching { addConfigEntry("session.memory.enable_memory_arena_shrinkage", "cpu:0") }
@@ -460,7 +476,6 @@ class AndroidOrtSam2Backend(
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
                 setIntraOpNumThreads(cpuThreads)
                 setInterOpNumThreads(1)
-                runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
                 runCatching { addConfigEntry("session.inter_op.allow_spinning", "0") }
                 runCatching { addConfigEntry("session.memory.enable_memory_arena_shrinkage", "cpu:0") }
                 try {
@@ -483,14 +498,14 @@ class AndroidOrtSam2Backend(
         }
         return openOptimizedCpuGraph(
             artifactId = "vision_encoder",
-            optLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT,
+            optLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
             shrinkArenaAfterRun = true
         ) to false
     }
 
     private fun openOptimizedCpuGraph(
         artifactId: String,
-        optLevel: OrtSession.SessionOptions.OptLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT,
+        optLevel: OrtSession.SessionOptions.OptLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
         shrinkArenaAfterRun: Boolean = true,
         dynamicShapes: Boolean = false
     ): OrtSession {
@@ -503,6 +518,15 @@ class AndroidOrtSam2Backend(
         return try {
             env.createSession(file.absolutePath, opts)
         } catch (t: Throwable) {
+            if (optLevel != OrtSession.SessionOptions.OptLevel.BASIC_OPT) {
+                Log.w(TAG, "$optLevel failed for $artifactId (${t.message}); retrying BASIC_OPT")
+                return openOptimizedCpuGraph(
+                    artifactId = artifactId,
+                    optLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT,
+                    shrinkArenaAfterRun = shrinkArenaAfterRun,
+                    dynamicShapes = dynamicShapes
+                )
+            }
             val msg = t.message ?: t.toString()
             if (msg.contains("op", ignoreCase = true) ||
                 msg.contains("kernel", ignoreCase = true) ||
@@ -613,7 +637,7 @@ class AndroidOrtSam2Backend(
                 runCatching { visionEncoder?.close() }
                 val fallback = openOptimizedCpuGraph(
                     artifactId = "vision_encoder",
-                    optLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT,
+                    optLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
                     shrinkArenaAfterRun = true
                 )
                 visionEncoder = fallback
@@ -623,19 +647,56 @@ class AndroidOrtSam2Backend(
                 return runVisionLocked()
             }
 
+            val tRun0 = System.nanoTime()
             val firstOut = try {
                 runVisionLocked()
             } catch (t: Throwable) {
                 if (visionUsesNnapi && !nnapiSanityChecked) {
                     nnapiSanityChecked = true
+                    nnapiSpeedChecked = true
                     return fallbackToCpuVisionLocked("NNAPI FP16 execution threw ${t.message}")
                 }
                 throw t
             }
+            val runMs = (System.nanoTime() - tRun0) / 1_000_000f
             if (visionUsesNnapi && !nnapiSanityChecked) {
                 nnapiSanityChecked = true
                 if (!isFeatureTensorSane(firstOut.feats2)) {
+                    nnapiSpeedChecked = true
                     return fallbackToCpuVisionLocked("NNAPI FP16 output collapsed/NaN on vision_encoder")
+                }
+            }
+            if (visionUsesNnapi && !nnapiSpeedChecked) {
+                nnapiRunCount++
+                val isSlowOnWarm = nnapiRunCount >= 2 && runMs > 160f
+                val isSeverelySlowCold = nnapiRunCount == 1 && runMs > 420f
+                if (isSlowOnWarm || isSeverelySlowCold) {
+                    nnapiSpeedChecked = true
+                    Log.i(TAG, "NNAPI vision_encoder slow (${"%.1f".format(runMs)}ms on run #$nnapiRunCount); benchmarking XNNPACK+CPU")
+                    val xnnSess = openOptimizedCpuGraph(
+                        artifactId = "vision_encoder",
+                        optLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
+                        shrinkArenaAfterRun = true
+                    )
+                    val savedNnapiSess = session
+                    session = xnnSess
+                    val tx0 = System.nanoTime()
+                    val xnnOut = runCatching { runVisionLocked() }.getOrNull()
+                    val xnnMs = (System.nanoTime() - tx0) / 1_000_000f
+                    if (xnnOut != null && xnnMs < runMs * 0.90f) {
+                        runCatching { savedNnapiSess.close() }
+                        visionEncoder = xnnSess
+                        visionUsesNnapi = false
+                        acceleratorStatus = "XNNPACK+CPU_FP32 (faster=${xnnMs.toInt()}ms vs nnapi=${runMs.toInt()}ms, threads=$cpuThreads)"
+                        Log.i(TAG, "Switched vision_encoder to XNNPACK+CPU_FP32 (${"%.1f".format(xnnMs)}ms vs NNAPI ${"%.1f".format(runMs)}ms)")
+                        return xnnOut
+                    } else {
+                        runCatching { xnnSess.close() }
+                        session = savedNnapiSess
+                        Log.i(TAG, "Keeping NNAPI_FP16 vision_encoder (${"%.1f".format(runMs)}ms vs XNNPACK ${"%.1f".format(xnnMs)}ms)")
+                    }
+                } else if (nnapiRunCount >= 2) {
+                    nnapiSpeedChecked = true
                 }
             }
             return firstOut
@@ -714,26 +775,36 @@ class AndroidOrtSam2Backend(
                         }
                         val objScore = if (objBuf.hasRemaining()) objBuf.get() else 0f
 
-                        val headMasks = Array(NUM_MASK_HEADS) {
+                        val poolMasks = reusableCandidateMasks512?.takeIf {
+                            it.size == NUM_MASK_HEADS && it[0].size == maskPixels
+                        } ?: Array(NUM_MASK_HEADS) { FloatArray(maskPixels) }.also {
+                            reusableCandidateMasks512 = it
+                        }
+                        for (h in 0 until NUM_MASK_HEADS) {
+                            val dst = poolMasks[h]
                             if (masksBuf.remaining() >= maskPixels) {
-                                FloatArray(maskPixels).also { masksBuf.get(it, 0, maskPixels) }
+                                masksBuf.get(dst, 0, maskPixels)
                             } else {
-                                FloatArray(maskPixels) { -8f }
+                                dst.fill(-8f)
                             }
                         }
-                        val headPtrs = Array(NUM_MASK_HEADS) {
+                        val poolPtrs = reusableHeadPtrs256 ?: Array(NUM_MASK_HEADS) { FloatArray(256) }.also {
+                            reusableHeadPtrs256 = it
+                        }
+                        for (h in 0 until NUM_MASK_HEADS) {
+                            val dst = poolPtrs[h]
                             if (ptrBuf.remaining() >= 256) {
-                                FloatArray(256).also { ptrBuf.get(it, 0, 256) }
+                                ptrBuf.get(dst, 0, 256)
                             } else {
-                                noObjPtr256.copyOf()
+                                System.arraycopy(noObjPtr256, 0, dst, 0, 256)
                             }
                         }
                         return Sam2DecodedCandidates(
                             objectId = objectId,
-                            candidateMasks512 = headMasks,
+                            candidateMasks512 = poolMasks,
                             iouPreds = iouArr,
                             objectScoreLogit = objScore,
-                            objectPointers256 = headPtrs
+                            objectPointers256 = poolPtrs
                         )
                     }
                 }
@@ -819,14 +890,16 @@ class AndroidOrtSam2Backend(
                 lastCandidates = candidates
                 offset += 2
                 if (offset < actualCount) {
-                    var bestIdx = 0
-                    var bestIou = candidates.iouPreds[0]
-                    for (k in 1 until candidates.iouPreds.size) {
-                        if (candidates.iouPreds[k] > bestIou) {
-                            bestIou = candidates.iouPreds[k]
-                            bestIdx = k
-                        }
-                    }
+                    val passPts = points.copyOf(offset * 2)
+                    val passLbls = labels.copyOf(offset)
+                    val bestIdx = Sam2VideoTrackerSession.selectWholeObjectCandidateIndex(
+                        candidates = candidates,
+                        imageSize = imageSize,
+                        points = passPts,
+                        labels = passLbls,
+                        numPoints = offset,
+                        predictedBox = null
+                    )
                     prevBestMask = candidates.candidateMasks512[bestIdx]
                 }
             }
@@ -844,14 +917,14 @@ class AndroidOrtSam2Backend(
         objectId: Int
     ): Sam2DecodedMask {
         val cands = decodeMaskCandidates(feats0, feats1, feats2Cond, points, labels, numPoints, objectId)
-        var bestIdx = 0
-        var bestIou = cands.iouPreds[0]
-        for (k in 1 until cands.iouPreds.size) {
-            if (cands.iouPreds[k] > bestIou) {
-                bestIou = cands.iouPreds[k]
-                bestIdx = k
-            }
-        }
+        val bestIdx = Sam2VideoTrackerSession.selectWholeObjectCandidateIndex(
+            candidates = cands,
+            imageSize = imageSize,
+            points = points,
+            labels = labels,
+            numPoints = numPoints,
+            predictedBox = null
+        )
         return Sam2DecodedMask(
             objectId = objectId,
             lowResMask256 = FloatArray(0),
@@ -891,10 +964,10 @@ class AndroidOrtSam2Backend(
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(highResMask512), longArrayOf(1, 1, sz, sz)).use { tMask ->
                     val memEnc = getOrOpenMemoryEncoderLocked()
                     memEnc.run(mapOf("pix_feat" to tPix, "masks" to tMask)).use { res ->
-                        val memFeatChw = ((res.get("vision_features").orElse(null) ?: res[0]) as OnnxTensor)
-                            .floatBuffer.let { b -> FloatArray(b.remaining()).also { b.get(it) } }
-                        val memPosChw = ((res.get("vision_pos_enc").orElse(null) ?: res[1]) as OnnxTensor)
-                            .floatBuffer.let { b -> FloatArray(b.remaining()).also { b.get(it) } }
+                        val visBuf = ((res.get("vision_features").orElse(null) ?: res[0]) as OnnxTensor).floatBuffer
+                        val posBuf = ((res.get("vision_pos_enc").orElse(null) ?: res[1]) as OnnxTensor).floatBuffer
+                        val memFeatChw = copyFloatBufferInto(visBuf, reusableMemFeatChw) { reusableMemFeatChw = it }
+                        val memPosChw = copyFloatBufferInto(posBuf, reusableMemPosChw) { reusableMemPosChw = it }
                         val tokensSeq = transposeMemChannelsToSeqFirst(memFeatChw)
                         val posSeq = transposeMemChannelsToSeqFirst(memPosChw)
                         tokensSeq to posSeq
@@ -934,8 +1007,8 @@ class AndroidOrtSam2Backend(
                                 )
                                 val memAttn = getOrOpenMemoryAttentionLocked()
                                 memAttn.run(inputs).use { res ->
-                                    ((res.get("output").orElse(null) ?: res[0]) as OnnxTensor)
-                                        .floatBuffer.let { b -> FloatArray(b.remaining()).also { b.get(it) } }
+                                    val outBuf = ((res.get("output").orElse(null) ?: res[0]) as OnnxTensor).floatBuffer
+                                    copyFloatBufferInto(outBuf, reusableAttendOut) { reusableAttendOut = it }
                                 }
                             }
                         }
@@ -989,6 +1062,11 @@ class AndroidOrtSam2Backend(
             reusableEncoderCanvas = null
             reusableVisionFeatures = null
             reusableVisionPos = null
+            reusableCandidateMasks512 = null
+            reusableHeadPtrs256 = null
+            reusableMemFeatChw = null
+            reusableMemPosChw = null
+            reusableAttendOut = null
             cachedZeroSparseEmbed = null
             cachedZeroDenseEmbed = null
         }
@@ -1018,12 +1096,17 @@ class Sam2VideoTrackerSession(
 
     private class TrackedObjectState(val objectId: Int) {
         var conditioningMem: MemoryEntry? = null
+        var conditioningTemporalPos: FloatArray? = null
         val recentMems = ArrayDeque<MemoryEntry>(6)
         val pointers = ArrayDeque<PointerEntry>(16)
         val kalman = SamuraiKalmanFilter()
         var isOccluded: Boolean = false
         var consecutiveOccluded: Int = 0
         var lastPromptGroup: Sam2PromptGroup? = null
+        var lastMaskBox: FloatArray? = null
+        var lastCentroidX: Float = 0.5f
+        var lastCentroidY: Float = 0.5f
+        var lastLumaAtConfirmed: CutoutOpticalFlowTracker.LumaFrame? = null
     }
 
     private val objects = linkedMapOf<Int, TrackedObjectState>()
@@ -1053,12 +1136,16 @@ class Sam2VideoTrackerSession(
 
     @Volatile
     private var closedFlag: Boolean = false
+    private var lastDecodedMasksForPreview: List<Sam2DecodedMask>? = null
 
     fun isClosed(): Boolean = closedFlag || backend.isClosed()
 
     fun resetTrackingState() {
         objects.clear()
+        lastDecodedMasksForPreview = null
     }
+
+    fun lastDecodedMasksSnapshot(): List<Sam2DecodedMask>? = lastDecodedMasksForPreview
 
     fun releaseVideoTrackingSessions() {
         if (closedFlag) return
@@ -1088,9 +1175,10 @@ class Sam2VideoTrackerSession(
         promptGroups: List<Sam2PromptGroup>
     ): List<Sam2DecodedMask> {
         if (promptGroups.isEmpty()) return emptyList()
+        val copyMask = promptGroups.size > 1
         return promptGroups.map { group ->
             val (pts, lbls, n) = encodePromptArrays(group, backend.imageSize.toFloat())
-            backend.decodeMask(
+            val res = backend.decodeMask(
                 feats0 = vision.feats0,
                 feats1 = vision.feats1,
                 feats2Cond = vision.feats2NoMem,
@@ -1099,6 +1187,7 @@ class Sam2VideoTrackerSession(
                 numPoints = n,
                 objectId = group.objectId
             )
+            if (copyMask) res.copy(highResMask512 = res.highResMask512.copyOf()) else res
         }
     }
 
@@ -1163,39 +1252,45 @@ class Sam2VideoTrackerSession(
     }
 
     /**
-     * Selects the best candidate mask among multi-head decoder outputs using SAMURAI's
-     * hybrid IoU + Kalman motion prediction score so distractors are rejected cleanly.
+     * Selects the best candidate mask among multi-head decoder outputs using SAM 3.1's whole-object
+     * prompt consistency + SAMURAI's hybrid IoU / Kalman motion prediction so neither sub-parts nor
+     * background distractors are selected.
      */
     private fun selectCandidateWithSamurai(
         candidates: Sam2DecodedCandidates,
         state: TrackedObjectState,
         predictedBox: FloatArray?,
+        promptPoints: FloatArray? = null,
+        promptLabels: IntArray? = null,
+        promptCount: Int = 0,
         hasExplicitPrompt: Boolean
     ): Sam2DecodedMask {
         val nHeads = candidates.candidateMasks512.size
         val side = backend.imageSize
-        var bestIdx = 0
-        if (nHeads > 1) {
-            var bestScore = Float.NEGATIVE_INFINITY
-            for (k in 0 until nHeads) {
-                val maskK = candidates.candidateMasks512[k]
-                val iouPred = candidates.iouPreds.getOrElse(k) { 0f }
-                val score = if (!hasExplicitPrompt && predictedBox != null && state.kalman.isInitialized()) {
-                    val bbox = SamuraiKalmanFilter.computeMaskBoundingBox(maskK, side)
-                    val kfIoU = if (bbox != null) SamuraiKalmanFilter.computeBoxIoU(predictedBox, bbox) else 0f
-                    0.65f * iouPred + 0.35f * kfIoU
-                } else {
-                    iouPred
-                }
-                if (score > bestScore) {
-                    bestScore = score
-                    bestIdx = k
-                }
-            }
+        val bestIdx = if (nHeads <= 1) {
+            0
+        } else if (hasExplicitPrompt && promptPoints != null && promptLabels != null && promptCount > 0) {
+            selectWholeObjectCandidateIndex(
+                candidates = candidates,
+                imageSize = side,
+                points = promptPoints,
+                labels = promptLabels,
+                numPoints = promptCount,
+                predictedBox = predictedBox
+            )
+        } else {
+            selectWholeObjectCandidateIndex(
+                candidates = candidates,
+                imageSize = side,
+                points = FloatArray(0),
+                labels = IntArray(0),
+                numPoints = 0,
+                predictedBox = if (state.kalman.isInitialized()) predictedBox else null
+            )
         }
         val selectedMask = candidates.candidateMasks512[bestIdx]
         val selectedIou = candidates.iouPreds.getOrElse(bestIdx) { 0f }
-        val selectedPtr = candidates.objectPointers256.getOrElse(bestIdx) { FloatArray(256) }
+        val selectedPtr = candidates.objectPointers256.getOrElse(bestIdx) { FloatArray(256) }.copyOf()
         return Sam2DecodedMask(
             objectId = candidates.objectId,
             lowResMask256 = FloatArray(0),
@@ -1213,7 +1308,8 @@ class Sam2VideoTrackerSession(
         objectAdjust: Float = 50f,
         featherRadius: Float = 8f,
         includePerObjectMasks: Boolean = false,
-        promptProposalMs: Float = 0f
+        promptProposalMs: Float = 0f,
+        currLuma: CutoutOpticalFlowTracker.LumaFrame? = null
     ): Sam2FrameTrackingResult {
         val tEnc0 = System.nanoTime()
         val vision = backend.encodeImageIntoReusable(bitmap)
@@ -1221,6 +1317,12 @@ class Sam2VideoTrackerSession(
         val prepMs = backend.lastPreprocessMs()
         val totalEncMs = (tEnc1 - tEnc0) / 1_000_000f
         val encoderMs = (totalEncMs - prepMs).coerceAtLeast(0f)
+
+        val lazyLuma by lazy(LazyThreadSafetyMode.NONE) {
+            currLuma ?: if (!bitmap.isRecycled && bitmap.width >= 8 && bitmap.height >= 8) {
+                CutoutOpticalFlowTracker.extractCompactLuma(bitmap)
+            } else null
+        }
 
         val promptById = promptGroupsForFrame.associateBy { it.objectId }
         val allIds = (objects.keys + promptById.keys).distinct().sorted()
@@ -1267,8 +1369,14 @@ class Sam2VideoTrackerSession(
             }
 
             val td0 = System.nanoTime()
+            var expPts = FloatArray(0)
+            var expLbls = IntArray(0)
+            var expCount = 0
             val candidates = if (explicitPrompt != null) {
                 val (pts, lbls, n) = encodePromptArrays(explicitPrompt, backend.imageSize.toFloat())
+                expPts = pts
+                expLbls = lbls
+                expCount = n
                 backend.decodeMaskCandidates(
                     feats0 = vision.feats0,
                     feats1 = vision.feats1,
@@ -1293,33 +1401,130 @@ class Sam2VideoTrackerSession(
                 candidates = candidates,
                 state = state,
                 predictedBox = predictedBox,
+                promptPoints = expPts,
+                promptLabels = expLbls,
+                promptCount = expCount,
                 hasExplicitPrompt = explicitPrompt != null
             )
             decoderNs += (System.nanoTime() - td0)
 
             val minIouThreshold = if (dynamicMem) 0.35f else 0.20f
-            val candBbox = SamuraiKalmanFilter.computeMaskBoundingBox(decoded.highResMask512, backend.imageSize)
+            var candBbox = SamuraiKalmanFilter.computeMaskBoundingBox(decoded.highResMask512, backend.imageSize, stride = 2)
             val stableTrackExists = state.kalman.measurementCount() >= 3 && predictedBox != null && explicitPrompt == null
-            val kfIoU = if (stableTrackExists && candBbox != null && predictedBox != null) {
+            var kfIoU = if (stableTrackExists && candBbox != null && predictedBox != null) {
                 SamuraiKalmanFilter.computeBoxIoU(predictedBox, candBbox)
             } else {
                 1f
             }
             // Reject severe spatial teleports to far-away distractors during non-occluded continuous motion
-            val isDistractorJump = stableTrackExists && candBbox != null && kfIoU == 0f &&
-                decoded.iou < 0.72f && state.consecutiveOccluded == 0
-            val hasMaskPresence = decoded.objectScoreLogit > 0f &&
+            var isDistractorJump = stableTrackExists && candBbox != null && kfIoU == 0f &&
+                decoded.iou < 0.55f && state.consecutiveOccluded == 0
+            var hasMaskPresence = decoded.objectScoreLogit > 0f &&
                 decoded.iou >= minIouThreshold &&
                 !isDistractorJump
+
+            // Flow-assisted per-object recovery when a tracked moving object loses memory lock or drifts back to Frame-0 spot
+            if (explicitPrompt == null && state.conditioningMem != null && state.lastMaskBox != null) {
+                val prevBox = state.lastMaskBox!!
+                val prevLuma = state.lastLumaAtConfirmed
+                val frameLuma = lazyLuma
+                val (flowDx, flowDy) = if (prevLuma != null && frameLuma != null) {
+                    CutoutOpticalFlowTracker.estimateObjectBoxFlow(
+                        prevLuma = prevLuma,
+                        currLuma = frameLuma,
+                        minX = prevBox[0],
+                        minY = prevBox[1],
+                        maxX = prevBox[2],
+                        maxY = prevBox[3]
+                    )
+                } else {
+                    0f to 0f
+                }
+                val flowMovedDist = kotlin.math.hypot(flowDx, flowDy)
+                val flowBox = floatArrayOf(
+                    (prevBox[0] + flowDx).coerceIn(0f, 0.96f),
+                    (prevBox[1] + flowDy).coerceIn(0f, 0.96f),
+                    (prevBox[2] + flowDx).coerceIn(0.04f, 1f),
+                    (prevBox[3] + flowDy).coerceIn(0.04f, 1f)
+                )
+                val flowMatchIou = if (candBbox != null) {
+                    SamuraiKalmanFilter.computeBoxIoU(flowBox, candBbox)
+                } else 0f
+                val candCx = candBbox?.let { (it[0] + it[2]) * 0.5f } ?: state.lastCentroidX
+                val candCy = candBbox?.let { (it[1] + it[3]) * 0.5f } ?: state.lastCentroidY
+                val candMoveDist = kotlin.math.hypot(candCx - state.lastCentroidX, candCy - state.lastCentroidY)
+                val prevMatchIou = if (candBbox != null) {
+                    SamuraiKalmanFilter.computeBoxIoU(prevBox, candBbox)
+                } else 0f
+                val stuckNearPrev = prevMatchIou > flowMatchIou + 0.04f &&
+                    candMoveDist < flowMovedDist * 0.65f
+                val laggedBehindFlow = flowMovedDist >= 0.025f && stuckNearPrev
+
+                val shouldRecoverWithFlow = !hasMaskPresence || laggedBehindFlow
+
+                if (shouldRecoverWithFlow) {
+                    val recX = (state.lastCentroidX + flowDx).coerceIn(0.02f, 0.98f)
+                    val recY = (state.lastCentroidY + flowDy).coerceIn(0.02f, 0.98f)
+                    val recPoints = ArrayList<Sam2PromptPoint>(allIds.size)
+                    recPoints.add(Sam2PromptPoint(objectId = objId, normX = recX, normY = recY, isPositive = true))
+                    for (otherId in allIds) {
+                        if (otherId == objId) continue
+                        val other = objects[otherId] ?: continue
+                        if (!other.isOccluded && other.lastMaskBox != null) {
+                            recPoints.add(
+                                Sam2PromptPoint(
+                                    objectId = objId,
+                                    normX = other.lastCentroidX.coerceIn(0.02f, 0.98f),
+                                    normY = other.lastCentroidY.coerceIn(0.02f, 0.98f),
+                                    isPositive = false
+                                )
+                            )
+                        }
+                    }
+                    val recGroup = Sam2PromptGroup(objectId = objId, points = recPoints)
+                    val (rPts, rLbls, rCount) = encodePromptArrays(recGroup, backend.imageSize.toFloat())
+                    val recFeats = if (!hasMaskPresence) vision.feats2NoMem else feats2Cond
+                    val recCands = backend.decodeMaskCandidates(
+                        feats0 = vision.feats0,
+                        feats1 = vision.feats1,
+                        feats2Cond = recFeats,
+                        points = rPts,
+                        labels = rLbls,
+                        numPoints = rCount,
+                        objectId = objId
+                    )
+                    val recDecoded = selectCandidateWithSamurai(
+                        candidates = recCands,
+                        state = state,
+                        predictedBox = flowBox,
+                        promptPoints = rPts,
+                        promptLabels = rLbls,
+                        promptCount = rCount,
+                        hasExplicitPrompt = true
+                    )
+                    val recBox = SamuraiKalmanFilter.computeMaskBoundingBox(recDecoded.highResMask512, backend.imageSize, stride = 2)
+                    val recValid = recDecoded.objectScoreLogit > 0f && recDecoded.iou >= minIouThreshold && recBox != null
+                    if (recValid && (!hasMaskPresence || SamuraiKalmanFilter.computeBoxIoU(flowBox, recBox!!) > flowMatchIou + 0.05f)) {
+                        decoded = recDecoded
+                        candBbox = recBox
+                        isDistractorJump = false
+                        hasMaskPresence = true
+                    }
+                }
+            }
 
             state.isOccluded = !hasMaskPresence
             if (hasMaskPresence) {
                 state.consecutiveOccluded = 0
                 if (candBbox != null) {
+                    state.lastMaskBox = candBbox
+                    state.lastCentroidX = ((candBbox!![0] + candBbox!![2]) * 0.5f).coerceIn(0.01f, 0.99f)
+                    state.lastCentroidY = ((candBbox!![1] + candBbox!![3]) * 0.5f).coerceIn(0.01f, 0.99f)
+                    state.lastLumaAtConfirmed = lazyLuma
                     if (state.kalman.isInitialized()) {
-                        state.kalman.update(candBbox)
+                        state.kalman.update(candBbox!!)
                     } else {
-                        state.kalman.init(candBbox)
+                        state.kalman.init(candBbox!!)
                     }
                 }
             } else {
@@ -1332,7 +1537,12 @@ class Sam2VideoTrackerSession(
                     )
                 }
             }
-            decodedResults.add(decoded)
+            val resultDecoded = if (allIds.size > 1) {
+                decoded.copy(highResMask512 = decoded.highResMask512.copyOf())
+            } else {
+                decoded
+            }
+            decodedResults.add(resultDecoded)
 
             // Quality-gated memory update: occluded or distractor frames never overwrite spatial memory slots
             if (explicitPrompt != null || hasMaskPresence) {
@@ -1348,6 +1558,7 @@ class Sam2VideoTrackerSession(
                 val entry = MemoryEntry(frameIndex, memTokens, memPos)
                 if (state.conditioningMem == null || (explicitPrompt != null && state.recentMems.isEmpty())) {
                     state.conditioningMem = entry
+                    state.conditioningTemporalPos = null
                 } else {
                     if (state.recentMems.size >= 6) {
                         state.recentMems.removeFirst()
@@ -1360,6 +1571,8 @@ class Sam2VideoTrackerSession(
                 state.pointers.addLast(PointerEntry(frameIndex, decoded.objectPointer256))
             }
         }
+
+        lastDecodedMasksForPreview = decodedResults.map { it.copy(highResMask512 = it.highResMask512.copyOf()) }
 
         return buildTrackingResult(
             decodedList = decodedResults,
@@ -1394,8 +1607,8 @@ class Sam2VideoTrackerSession(
             maxRecentCap <= 0 || recentDesc.isEmpty() -> emptyList()
             recentDesc.size <= maxRecentCap -> recentDesc
             else -> {
-                // Strided temporal sampling from recent history (t-1, mid, oldest) preserves
-                // short + medium motion memory while cutting memory_attention tokens by ~43%.
+                // Strided temporal sampling from recent history (t-1 + oldest/mid) preserves
+                // short + medium motion memory while cutting memory_attention tokens by ~25%.
                 val picked = ArrayList<MemoryEntry>(maxRecentCap)
                 val lastIdx = recentDesc.lastIndex
                 val midIdx = min(2, lastIdx)
@@ -1417,8 +1630,14 @@ class Sam2VideoTrackerSession(
         if (condEntry != null) {
             val offset = writeSlot * slotFloats
             System.arraycopy(condEntry.memTokens, 0, mem, offset, min(slotFloats, condEntry.memTokens.size))
-            val encRow = tpos.lastOrNull() ?: FloatArray(AndroidOrtSam2Backend.MEM_CHANNELS)
-            addTemporalEncInto(condEntry.memPos, encRow, memPos, offset, slotFloats)
+            val preCondPos = state.conditioningTemporalPos ?: run {
+                val encRow = tpos.lastOrNull() ?: FloatArray(AndroidOrtSam2Backend.MEM_CHANNELS)
+                FloatArray(slotFloats).also { out ->
+                    addTemporalEncInto(condEntry.memPos, encRow, out, 0, slotFloats)
+                    state.conditioningTemporalPos = out
+                }
+            }
+            System.arraycopy(preCondPos, 0, memPos, offset, min(slotFloats, preCondPos.size))
             writeSlot++
         }
         for (k in 0 until activeRecentCount) {
@@ -1431,7 +1650,7 @@ class Sam2VideoTrackerSession(
         }
 
         val ptrList = state.pointers.toList().asReversed()
-        val activePtrCount = min(AndroidOrtSam2Backend.MAX_POINTERS, ptrList.size).coerceAtLeast(1)
+        val activePtrCount = min(min(AndroidOrtSam2Backend.MAX_POINTERS, 6), ptrList.size).coerceAtLeast(1)
         val ptrFloats = activePtrCount * 256
         val ptrBuf = reusablePtrBuf?.takeIf { it.size >= ptrFloats } ?: FloatArray(ptrFloats).also { reusablePtrBuf = it }
         if (ptrList.isEmpty()) {
@@ -1632,11 +1851,14 @@ class Sam2VideoTrackerSession(
             trackedIds.add(single.objectId)
             iouSum = single.iou
             if (single.objectScoreLogit <= 0f) anyLost = true
+            val singleLen = single.highResMask512.size
+            val singleSide = kotlin.math.sqrt(singleLen.toDouble()).roundToInt()
+                .takeIf { it > 0 && it * it == singleLen } ?: sz
             upsampleLogitsToProb(
                 logits = single.highResMask512,
                 adjBias = adjBias,
-                srcW = sz,
-                srcH = sz,
+                srcW = singleSide,
+                srcH = singleSide,
                 dstW = safeW,
                 dstH = safeH,
                 allocNew = false
@@ -1652,9 +1874,11 @@ class Sam2VideoTrackerSession(
                 iouSum += d.iou
                 if (d.objectScoreLogit <= 0f) anyLost = true
                 val m = d.highResMask512
-                maxResampleLogitsInto(m, adjBias, sz, sz, safeW, safeH, dstLogits)
+                val dSide = kotlin.math.sqrt(m.size.toDouble()).roundToInt()
+                    .takeIf { it > 0 && it * it == m.size } ?: sz
+                maxResampleLogitsInto(m, adjBias, dSide, dSide, safeW, safeH, dstLogits)
                 if (includePerObjectMasks && perObjMasks is MutableMap<Int, ByteArray>) {
-                    val objProb = upsampleLogitsToProb(m, adjBias, sz, sz, safeW, safeH, allocNew = true)
+                    val objProb = upsampleLogitsToProb(m, adjBias, dSide, dSide, safeW, safeH, allocNew = true)
                     perObjMasks[d.objectId] = quantizeProbToAlpha(objProb)
                 }
             }
@@ -1673,14 +1897,14 @@ class Sam2VideoTrackerSession(
             sourceBitmap.width == safeW &&
             sourceBitmap.height == safeH
         ) {
-            refineMaskBoundaryWithSourceImage(fullResProb, sourceBitmap, safeW, safeH)
+            refineMaskBoundaryWithSourceImage(fullResProb, sourceBitmap, safeW, safeH, featherRadius)
         } else {
             fullResProb
         }
 
         val combinedAlphaRaw = quantizeProbToAlpha(refinedProb)
 
-        val smoothR = (featherRadius / 5f).roundToInt().coerceIn(0, 4)
+        val smoothR = if (featherRadius >= 5f) ((featherRadius - 2f) / 6f).roundToInt().coerceIn(1, 4) else 0
         val combinedAlpha = if (smoothR >= 1) fastBoxBlur(combinedAlphaRaw, safeW, safeH, smoothR) else combinedAlphaRaw
 
         var sumX = 0.0
@@ -1820,6 +2044,141 @@ class Sam2VideoTrackerSession(
             val x = SIGMOID_LUT_MIN + i.toFloat() / SIGMOID_LUT_SCALE
             1f / (1f + exp(-x))
         }
+
+        /**
+         * Scores multi-head SAM candidates so whole objects (matching prompt box & positive points)
+         * win over partial sub-part heads even when sub-part IoU scores slightly higher.
+         */
+        internal fun selectWholeObjectCandidateIndex(
+            candidates: Sam2DecodedCandidates,
+            imageSize: Int,
+            points: FloatArray,
+            labels: IntArray,
+            numPoints: Int,
+            predictedBox: FloatArray? = null
+        ): Int {
+            val nHeads = candidates.candidateMasks512.size
+            if (nHeads <= 1) return 0
+            val side = imageSize.coerceAtLeast(1)
+            val fSide = side.toFloat()
+
+            var promptBox: FloatArray? = null
+            val posPts = ArrayList<Pair<Int, Int>>(4)
+            val negPts = ArrayList<Pair<Int, Int>>(4)
+            val lim = min(numPoints, min(labels.size, points.size / 2))
+            var idx = 0
+            while (idx < lim) {
+                val lbl = labels[idx]
+                if (lbl == 2 && idx + 1 < lim && labels[idx + 1] == 3) {
+                    val x0 = (points[idx * 2] / fSide).coerceIn(0f, 1f)
+                    val y0 = (points[idx * 2 + 1] / fSide).coerceIn(0f, 1f)
+                    val x1 = (points[(idx + 1) * 2] / fSide).coerceIn(0f, 1f)
+                    val y1 = (points[(idx + 1) * 2 + 1] / fSide).coerceIn(0f, 1f)
+                    promptBox = floatArrayOf(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+                    idx += 2
+                    continue
+                }
+                val px = points[idx * 2].roundToInt().coerceIn(0, side - 1)
+                val py = points[idx * 2 + 1].roundToInt().coerceIn(0, side - 1)
+                if (lbl == 1) posPts.add(px to py)
+                else if (lbl == 0) negPts.add(px to py)
+                idx++
+            }
+
+            val refBox = promptBox ?: predictedBox
+            var bestIdx = 0
+            var bestScore = Float.NEGATIVE_INFINITY
+            val stride = if (side >= 128) 4 else 2
+
+            for (k in 0 until nHeads) {
+                val maskK = candidates.candidateMasks512[k]
+                val iouPred = candidates.iouPreds.getOrElse(k) { 0f }
+                if (maskK.size < side * side) {
+                    if (iouPred > bestScore) {
+                        bestScore = iouPred
+                        bestIdx = k
+                    }
+                    continue
+                }
+
+                // Sample mask bounding box & foreground fraction cleanly
+                var fgSamples = 0
+                var totalSamples = 0
+                var minPx = side
+                var minPy = side
+                var maxPx = -1
+                var maxPy = -1
+                var y = 0
+                while (y < side) {
+                    val row = y * side
+                    var x = 0
+                    while (x < side) {
+                        totalSamples++
+                        if (maskK[row + x] > 0f) {
+                            fgSamples++
+                            if (x < minPx) minPx = x
+                            if (x > maxPx) maxPx = x
+                            if (y < minPy) minPy = y
+                            if (y > maxPy) maxPy = y
+                        }
+                        x += stride
+                    }
+                    y += stride
+                }
+                val fgFrac = fgSamples.toFloat() / totalSamples.coerceAtLeast(1).toFloat()
+                val maskBox = if (maxPx >= minPx && maxPy >= minPy) {
+                    floatArrayOf(
+                        minPx.toFloat() / fSide,
+                        minPy.toFloat() / fSide,
+                        (maxPx + 1).toFloat() / fSide,
+                        (maxPy + 1).toFloat() / fSide
+                    )
+                } else null
+
+                var promptAlign = 0f
+                if (posPts.isNotEmpty() || negPts.isNotEmpty()) {
+                    var posHits = 0
+                    for ((px, py) in posPts) {
+                        if (maskK[py * side + px] > 0f) posHits++
+                    }
+                    var negHits = 0
+                    for ((nx, ny) in negPts) {
+                        if (maskK[ny * side + nx] > 0f) negHits++
+                    }
+                    val posRate = if (posPts.isEmpty()) 1f else posHits.toFloat() / posPts.size.toFloat()
+                    val negClean = if (negPts.isEmpty()) 1f else 1f - (negHits.toFloat() / negPts.size.toFloat())
+                    promptAlign += posRate * 0.22f + negClean * 0.14f - (1f - posRate) * 0.25f - (1f - negClean) * 0.20f
+                }
+
+                val boxScore = if (refBox != null && maskBox != null) {
+                    val bIoU = SamuraiKalmanFilter.computeBoxIoU(refBox, maskBox)
+                    if (promptBox != null) {
+                        // Strongly penalize half-object candidates that only cover part of the prompt box
+                        bIoU * 0.32f
+                    } else {
+                        // Tracking mode: blend IoU with Kalman predicted box
+                        bIoU * 0.35f
+                    }
+                } else 0f
+
+                // Prefer whole object masks (within 0.90 canvas coverage) over fragmented micro-parts when IoUs are close
+                val wholeAreaBonus = when {
+                    fgFrac <= 0.002f -> -0.35f
+                    promptBox == null && negPts.isEmpty() && fgFrac in 0.03f..0.75f ->
+                        min(fgFrac, 0.45f) * 0.22f
+                    fgFrac > 0.92f -> -0.25f
+                    else -> 0f
+                }
+
+                val totalScore = (if (promptBox == null && predictedBox != null) 0.65f * iouPred else iouPred) +
+                    boxScore + promptAlign + wholeAreaBonus
+                if (totalScore > bestScore) {
+                    bestScore = totalScore
+                    bestIdx = k
+                }
+            }
+            return bestIdx
+        }
     }
 
     private fun upsampleLogitsToProb(
@@ -1884,7 +2243,8 @@ class Sam2VideoTrackerSession(
         prob: FloatArray,
         sourceBitmap: Bitmap,
         w: Int,
-        h: Int
+        h: Int,
+        featherRadius: Float = 0f
     ): FloatArray {
         val len = w * h
         if (w < 6 || h < 6 || prob.size < len) return prob
@@ -1894,66 +2254,28 @@ class Sam2VideoTrackerSession(
 
         val out = reusableRefinedProb?.takeIf { it.size == len }
             ?: FloatArray(len).also { reusableRefinedProb = it }
-        System.arraycopy(prob, 0, out, 0, len)
-
-        val invColorScale = 1f / (2f * 24f * 24f * 3f)
-        val radius = 1
-
-        for (y in radius until (h - radius)) {
-            val row = y * w
-            for (x in radius until (w - radius)) {
-                val idx = row + x
-                val pCenter = prob[idx]
-                val pL = prob[idx - 1]
-                val pR = prob[idx + 1]
-                val pU = prob[idx - w]
-                val pD = prob[idx + w]
-                val pMin = min(pCenter, min(min(pL, pR), min(pU, pD)))
-                val pMax = max(pCenter, max(max(pL, pR), max(pU, pD)))
-                if (pMax - pMin <= 0.09f) {
-                    continue
-                }
-
-                val c0 = srcPx[idx]
-                val r0 = (c0 shr 16) and 0xFF
-                val g0 = (c0 shr 8) and 0xFF
-                val b0 = c0 and 0xFF
-
-                var weightSum = 1.0f
-                var probSum = pCenter
-
-                for (dy in -radius..radius) {
-                    val nRow = (y + dy) * w
-                    for (dx in -radius..radius) {
-                        if (dx == 0 && dy == 0) continue
-                        val nIdx = nRow + (x + dx)
-                        val c = srcPx[nIdx]
-                        val dr = ((c shr 16) and 0xFF) - r0
-                        val dg = ((c shr 8) and 0xFF) - g0
-                        val db = (c and 0xFF) - b0
-                        val colorSq = (dr * dr + dg * dg + db * db).toFloat()
-                        val spatialW = if (abs(dx) + abs(dy) <= 1) 0.85f else 0.45f
-                        val wJoint = spatialW / (1f + colorSq * invColorScale)
-                        weightSum += wJoint
-                        probSum += prob[nIdx] * wJoint
-                    }
-                }
-                val guided = (probSum / weightSum).coerceIn(0f, 1f)
-                val sharpened = ((guided - 0.5f) * 1.45f + 0.5f).coerceIn(0f, 1f)
-                out[idx] = sharpened
-            }
-        }
-        return out
+        return HighResCutoutMatting.refineBoundaryProbabilities(
+            prob = prob,
+            srcPixels = srcPx,
+            outProb = out,
+            w = w,
+            h = h,
+            featherRadius = featherRadius
+        )
     }
 
     private fun quantizeProbToAlpha(prob: FloatArray): ByteArray {
         val out = ByteArray(prob.size)
         for (i in out.indices) {
-            val p = prob[i].coerceIn(0f, 1f)
+            val p = prob[i]
             out[i] = when {
-                p <= 0.04f -> 0.toByte()
-                p >= 0.90f -> 255.toByte()
-                else -> (p * 255f).roundToInt().coerceIn(0, 255).toByte()
+                p <= 0.34f -> 0
+                p >= 0.66f -> 255.toByte()
+                else -> {
+                    val t = ((p - 0.34f) / 0.32f).coerceIn(0f, 1f)
+                    val s = t * t * (3f - 2f * t)
+                    (s * 255f).roundToInt().coerceIn(0, 255).toByte()
+                }
             }
         }
         return out
@@ -1961,33 +2283,72 @@ class Sam2VideoTrackerSession(
 
     private fun fastBoxBlur(mask: ByteArray, w: Int, h: Int, radius: Int): ByteArray {
         val len = w * h
+        if (w <= 0 || h <= 0 || radius <= 0) return mask
         val temp = reusableBlurTemp?.takeIf { it.size == len } ?: ByteArray(len).also { reusableBlurTemp = it }
         val out = ByteArray(len)
+        val maxX = w - 1
+        val maxY = h - 1
+
+        // Horizontal sliding-window O(w * h)
         for (y in 0 until h) {
             val row = y * w
-            for (x in 0 until w) {
-                var sum = 0
-                var cnt = 0
-                val kx0 = max(0, x - radius)
-                val kx1 = min(w - 1, x + radius)
-                for (kx in kx0..kx1) {
-                    sum += mask[row + kx].toInt() and 0xFF
+            var sum = 0
+            var cnt = 0
+            val initEnd = min(maxX, radius)
+            for (kx in 0..initEnd) {
+                sum += mask[row + kx].toInt() and 0xFF
+                cnt++
+            }
+            temp[row] = (sum / cnt).toByte()
+            for (x in 1 until w) {
+                val addX = x + radius
+                if (addX <= maxX) {
+                    sum += mask[row + addX].toInt() and 0xFF
                     cnt++
                 }
-                temp[row + x] = (sum / max(1, cnt)).toByte()
+                val remX = x - radius - 1
+                if (remX >= 0) {
+                    sum -= mask[row + remX].toInt() and 0xFF
+                    cnt--
+                }
+                temp[row + x] = (sum / cnt).toByte()
             }
         }
-        for (y in 0 until h) {
-            val ky0 = max(0, y - radius)
-            val ky1 = min(h - 1, y + radius)
+
+        // Vertical sliding-window O(w * h)
+        val colSums = IntArray(w)
+        val initYEnd = min(maxY, radius)
+        var yCnt = 0
+        for (ky in 0..initYEnd) {
+            val kRow = ky * w
             for (x in 0 until w) {
-                var sum = 0
-                var cnt = 0
-                for (ky in ky0..ky1) {
-                    sum += temp[ky * w + x].toInt() and 0xFF
-                    cnt++
+                colSums[x] += temp[kRow + x].toInt() and 0xFF
+            }
+            yCnt++
+        }
+        for (x in 0 until w) {
+            out[x] = (colSums[x] / yCnt).toByte()
+        }
+        for (y in 1 until h) {
+            val addY = y + radius
+            val remY = y - radius - 1
+            if (addY <= maxY) {
+                val addRow = addY * w
+                for (x in 0 until w) {
+                    colSums[x] += temp[addRow + x].toInt() and 0xFF
                 }
-                out[y * w + x] = (sum / max(1, cnt)).toByte()
+                yCnt++
+            }
+            if (remY >= 0) {
+                val remRow = remY * w
+                for (x in 0 until w) {
+                    colSums[x] -= temp[remRow + x].toInt() and 0xFF
+                }
+                yCnt--
+            }
+            val dstRow = y * w
+            for (x in 0 until w) {
+                out[dstRow + x] = (colSums[x] / yCnt).toByte()
             }
         }
         return out
@@ -1998,6 +2359,7 @@ class Sam2VideoTrackerSession(
         closedFlag = true
         synchronized(renderLock) {
             objects.clear()
+            lastDecodedMasksForPreview = null
             reusableCvf = null
             reusableCvp = null
             reusableMem = null

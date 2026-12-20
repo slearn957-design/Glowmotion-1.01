@@ -159,7 +159,8 @@ fun EditorTimelineSequencer(
                         state.overlayClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f,
                         state.audioClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f,
                         state.textClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f,
-                        state.effectClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f
+                        state.effectClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f,
+                        state.adjustmentClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f
                     ).maxOrNull() ?: 0f
                     val maxDur = maxOf(maxClipEnd + 120f, state.currentTimeSecs + 120f, state.totalProjectDuration + 60f, state.maxProjectDurationSecs, 300f)
                     val clampedSecs = calculatedSecs.coerceIn(0f, maxDur)
@@ -761,7 +762,8 @@ fun EditorTimelineSequencer(
                             state.overlayClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f,
                             state.audioClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f,
                             state.textClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f,
-                            state.effectClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f
+                            state.effectClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f,
+                            state.adjustmentClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f
                         ).maxOrNull() ?: 0f
                         val quantizedPlayhead = ceil((state.currentTimeSecs + 15f) / 5f) * 5f
                         maxOf(maxClipEnd + 20f, quantizedPlayhead, state.totalProjectDuration + 10f, 30f)
@@ -924,6 +926,7 @@ fun EditorTimelineSequencer(
                             state.audioClips,
                             state.textClips,
                             state.effectClips,
+                            state.adjustmentClips,
                             state.hasNullLayer,
                             state.hasTextLayer,
                             state.mainMediaUri,
@@ -1034,11 +1037,15 @@ fun EditorTimelineSequencer(
                                                             } else {
                                                                 newDuration
                                                             }
-                                                            it.copy(
+                                                            val trimmed = it.copy(
                                                                 startSecs = newStart,
                                                                 durationSecs = newDuration.coerceIn(0.2f, maxDur),
                                                                 sourceOffsetSecs = safeOffset
                                                             )
+                                                            if (it.aiCutoutEnabled) {
+                                                                state.inheritBakedCutoutSlice(sourceClip = it, destClip = trimmed)
+                                                            }
+                                                            trimmed
                                                         } else it
                                                     }
                                                     if (state.totalProjectDuration > 0f && state.currentTimeSecs > state.totalProjectDuration) {
@@ -1138,11 +1145,15 @@ fun EditorTimelineSequencer(
                                                             } else {
                                                                 newDuration
                                                             }
-                                                            it.copy(
+                                                            val trimmed = it.copy(
                                                                 startSecs = newStart,
                                                                 durationSecs = newDuration.coerceIn(0.3f, maxDur),
                                                                 sourceOffsetSecs = safeOffset
                                                             )
+                                                            if (it.aiCutoutEnabled) {
+                                                                state.inheritBakedCutoutSlice(sourceClip = it, destClip = trimmed)
+                                                            }
+                                                            trimmed
                                                         } else it
                                                     }
                                                 },
@@ -1247,6 +1258,44 @@ fun EditorTimelineSequencer(
                                                 },
                                                 keyframes = state.customKeyframesList,
                                                 currentTimeSecsProvider = { state.currentTimeSecs },
+                                                startPadding = trackStartPadding
+                                            )
+                                        }
+                                        "adjustment" -> {
+                                            AdjustmentClipsTrackRow(
+                                                clips = entry.clips,
+                                                selectedClipId = if (state.selectedTrackType == "adjustment") state.selectedClipId else null,
+                                                selectedTrackType = state.selectedTrackType,
+                                                tickWidthPx = tickWidthPx,
+                                                trackHeight = dynamicTextTrackHeight,
+                                                isDark = isDark,
+                                                state = state,
+                                                onSelectClip = { clip ->
+                                                    state.selectClip("adjustment", clip.id)
+                                                },
+                                                onMoveClip = { clipId, newStart ->
+                                                    state.updateClipStart("adjustment", clipId, newStart)
+                                                },
+                                                onTrimClip = { clipId, newStart, newDuration ->
+                                                    state.adjustmentClips = state.adjustmentClips.map {
+                                                        if (it.id == clipId) it.copy(
+                                                            startSecs = newStart,
+                                                            durationSecs = newDuration.coerceAtLeast(0.3f)
+                                                        ) else it
+                                                    }
+                                                },
+                                                onAutoScrollTimeline = onAutoScrollTimeline,
+                                                onTrackDragStart = { t ->
+                                                    activeDraggingTrack = t
+                                                    onTrackDragStart?.invoke(t)
+                                                },
+                                                onTrackDrag = onTrackDrag,
+                                                onTrackDragEnd = { t ->
+                                                    activeDraggingTrack = null
+                                                    state.activeDraggingClipId = null
+                                                    state.activeDraggingTrackType = null
+                                                    onTrackDragEnd?.invoke(t)
+                                                },
                                                 startPadding = trackStartPadding
                                             )
                                         }

@@ -103,6 +103,9 @@ fun MainAppScreen(
                     refreshTrigger = refreshTick,
                     onOpenPresetInEditor = { presetId, ratio ->
                         onNavigateToEditor(EditorLaunchRequest(ratio = ratio, presetId = presetId))
+                    },
+                    onOpenAssetProjectInEditor = { projectId, ratio, tool ->
+                        onNavigateToEditor(EditorLaunchRequest(ratio = ratio, projectId = projectId, initialTool = tool))
                     }
                 )
                 "creator" -> CreatorStudioScreen(

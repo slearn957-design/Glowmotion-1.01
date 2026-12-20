@@ -21,6 +21,14 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.opengl.GLES20
+import android.opengl.GLUtils
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -45,16 +53,22 @@ import androidx.media3.transformer.VideoEncoderSettings
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import com.example.ui.screens.computeTrueCircleCropRect
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -132,13 +146,15 @@ object Media3VideoExporter {
         val chromaKeyFeather: Float = 15f,
         val chromaKeySpill: Float = 20f,
         val aiCutoutEnabled: Boolean = false,
-        val aiCutoutFeather: Float = 10f,
+        val aiCutoutFeather: Float = 0f,
         val aiCutoutObjectAdjust: Float = 50f,
         val aiCutoutTargetMode: String = "Object",
         val aiCutoutActionMode: String = "KEEP_OBJECT",
+        val aiCutoutEngine: String = "SAM_3_1",
         val aiCutoutAnchorX: Float = 0.5f,
         val aiCutoutAnchorY: Float = 0.5f,
-        val aiCutoutCustomPoints: List<com.example.ui.screens.CutoutPromptPoint> = emptyList()
+        val aiCutoutCustomPoints: List<com.example.ui.screens.CutoutPromptPoint> = emptyList(),
+        val colorAdjust: ColorAdjustParams = ColorAdjustParams()
     )
 
     data class ExportConfig(
@@ -1091,8 +1107,18 @@ object Media3VideoExporter {
             result
         }
 
-        for (layer in orderedLayersToDraw) {
+        // Resolve active Adjustment Layers above visual layers in Z-order:
+        // Note: orderedLayersToDraw is bottom-to-top (reversed of top-to-bottom UI layerOrder/trackOrder).
+        // Therefore, adjustment layers appearing AT OR AFTER index `i` in `orderedLayersToDraw` sit ABOVE visual layer `i`.
+        val activeAdjustmentSpecs = orderedLayersToDraw.mapIndexedNotNull { idx, spec ->
+            if (spec.trackType.equals("adjustment", ignoreCase = true) && !spec.colorAdjust.isNeutral()) {
+                idx to spec.colorAdjust
+            } else null
+        }
+
+        for ((layerIdx, layer) in orderedLayersToDraw.withIndex()) {
             val trackKey = layer.trackType
+            if (trackKey.equals("adjustment", ignoreCase = true)) continue
             if (trackKey.equals("text", ignoreCase = true)) {
                 val kf = evaluateLayerTransformAtTime(layer, config, projectTimeSecs)
                 drawTextLayerToCanvas(canvas, layer, kf, targetW, targetH, outScaleX, outScaleY)
@@ -1111,7 +1137,8 @@ object Media3VideoExporter {
                         anchorX = layer.aiCutoutAnchorX,
                         anchorY = layer.aiCutoutAnchorY,
                         objectAdjust = layer.aiCutoutObjectAdjust,
-                        customPoints = layer.aiCutoutCustomPoints
+                        customPoints = layer.aiCutoutCustomPoints,
+                        cutoutEngine = layer.aiCutoutEngine
                     )
                     if (processedBmp !== rawBmp && !processedBmp.isRecycled) processedBmp.recycle()
                     processedBmp = cutoutBmp
@@ -1126,6 +1153,21 @@ object Media3VideoExporter {
                     )
                     if (processedBmp !== rawBmp && !processedBmp.isRecycled) processedBmp.recycle()
                     processedBmp = chromaBmp
+                }
+                val stackedAdjAbove = activeAdjustmentSpecs
+                    .filter { (adjIdx, _) -> adjIdx > layerIdx }
+                    .map { it.second }
+                val effectiveAdjust = ColorAdjustmentEngine.combineAdjustments(layer.colorAdjust, stackedAdjAbove)
+                if (!effectiveAdjust.isNeutral()) {
+                    val adjustedBmp = ColorAdjustmentEngine.applyAdjustmentsToBitmap(
+                        source = processedBmp,
+                        params = effectiveAdjust,
+                        frameSeed = (projectTimeSecs * 60f).roundToInt()
+                    )
+                    if (adjustedBmp !== processedBmp && processedBmp !== rawBmp && !processedBmp.isRecycled) {
+                        processedBmp.recycle()
+                    }
+                    processedBmp = adjustedBmp
                 }
                     try {
                         val kf = evaluateLayerTransformAtTime(layer, config, projectTimeSecs)
@@ -1187,6 +1229,10 @@ object Media3VideoExporter {
     }
 
     fun requiresMultiLayerCompositor(config: ExportConfig): Boolean {
+        val activeAdjustmentLayers = config.layers.filter {
+            !it.hidden && it.trackType.equals("adjustment", ignoreCase = true) && !it.colorAdjust.isNeutral()
+        }
+        if (activeAdjustmentLayers.isNotEmpty()) return true
         val visualLayers = config.layers.filter { !it.hidden && it.trackType in listOf("main", "overlay", "text") }
         if (visualLayers.size > 1) return true
         if (visualLayers.any {
@@ -1199,6 +1245,7 @@ object Media3VideoExporter {
                     it.cropBottom < 99.95f ||
                     it.chromaKeyEnabled ||
                     it.aiCutoutEnabled ||
+                    !it.colorAdjust.isNeutral() ||
                     !it.maskShape.equals("None", ignoreCase = true) ||
                     !it.appliedFilter.equals("None", ignoreCase = true) ||
                     !it.effectName.equals("None", ignoreCase = true)
@@ -1665,6 +1712,256 @@ object Media3VideoExporter {
         }
     }
 
+    private class EncoderSurfaceRenderer private constructor(
+        private val width: Int,
+        private val height: Int,
+        private val eglDisplay: EGLDisplay,
+        private val eglContext: EGLContext,
+        private val eglSurface: EGLSurface,
+        private val program: Int,
+        private val textureId: Int,
+        private val vertexBuffer: FloatBuffer
+    ) {
+        private val aPosHandle = GLES20.glGetAttribLocation(program, "aPosition")
+        private val aTexHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
+        private val uTexHandle = GLES20.glGetUniformLocation(program, "uTexture")
+
+        fun drawBitmapFrame(bitmap: Bitmap, ptsUs: Long) {
+            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+            GLES20.glUniform1i(uTexHandle, 0)
+
+            vertexBuffer.position(0)
+            GLES20.glEnableVertexAttribArray(aPosHandle)
+            GLES20.glVertexAttribPointer(aPosHandle, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+
+            vertexBuffer.position(2)
+            GLES20.glEnableVertexAttribArray(aTexHandle)
+            GLES20.glVertexAttribPointer(aTexHandle, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            GLES20.glDisableVertexAttribArray(aPosHandle)
+            GLES20.glDisableVertexAttribArray(aTexHandle)
+
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsUs * 1000L)
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        }
+
+        fun release() {
+            runCatching {
+                if (eglDisplay !== EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
+                    GLES20.glDeleteProgram(program)
+                    if (eglSurface !== EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                    if (eglContext !== EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
+                    EGL14.eglTerminate(eglDisplay)
+                }
+            }
+        }
+
+        companion object {
+            private const val EGL_RECORDABLE_ANDROID = 0x3142
+            private const val VERTEX_SHADER =
+                "attribute vec2 aPosition;\n" +
+                "attribute vec2 aTexCoord;\n" +
+                "varying vec2 vTexCoord;\n" +
+                "void main() {\n" +
+                "  gl_Position = vec4(aPosition, 0.0, 1.0);\n" +
+                "  vTexCoord = aTexCoord;\n" +
+                "}\n"
+            private const val FRAGMENT_SHADER =
+                "precision mediump float;\n" +
+                "varying vec2 vTexCoord;\n" +
+                "uniform sampler2D uTexture;\n" +
+                "void main() {\n" +
+                "  gl_FragColor = texture2D(uTexture, vTexCoord);\n" +
+                "}\n"
+
+            fun tryCreate(surface: Surface, width: Int, height: Int): EncoderSurfaceRenderer? {
+                if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return null
+                var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
+                var context: EGLContext = EGL14.EGL_NO_CONTEXT
+                var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+                return try {
+                    display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                    if (display === EGL14.EGL_NO_DISPLAY) return null
+                    val version = IntArray(2)
+                    if (!EGL14.eglInitialize(display, version, 0, version, 1)) return null
+
+                    val attribList = intArrayOf(
+                        EGL14.EGL_RED_SIZE, 8,
+                        EGL14.EGL_GREEN_SIZE, 8,
+                        EGL14.EGL_BLUE_SIZE, 8,
+                        EGL14.EGL_ALPHA_SIZE, 8,
+                        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                        EGL_RECORDABLE_ANDROID, 1,
+                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                        EGL14.EGL_NONE
+                    )
+                    val configs = arrayOfNulls<EGLConfig>(1)
+                    val numConfigs = IntArray(1)
+                    if (!EGL14.eglChooseConfig(display, attribList, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] <= 0) {
+                        EGL14.eglTerminate(display)
+                        return null
+                    }
+                    val config = configs[0] ?: run {
+                        EGL14.eglTerminate(display)
+                        return null
+                    }
+                    val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+                    context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+                    if (context === EGL14.EGL_NO_CONTEXT) {
+                        EGL14.eglTerminate(display)
+                        return null
+                    }
+                    val surfAttribs = intArrayOf(EGL14.EGL_NONE)
+                    eglSurface = EGL14.eglCreateWindowSurface(display, config, surface, surfAttribs, 0)
+                    if (eglSurface === EGL14.EGL_NO_SURFACE) {
+                        EGL14.eglDestroyContext(display, context)
+                        EGL14.eglTerminate(display)
+                        return null
+                    }
+                    if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) {
+                        EGL14.eglDestroySurface(display, eglSurface)
+                        EGL14.eglDestroyContext(display, context)
+                        EGL14.eglTerminate(display)
+                        return null
+                    }
+
+                    val vs = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
+                    val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
+                    val program = GLES20.glCreateProgram()
+                    GLES20.glAttachShader(program, vs)
+                    GLES20.glAttachShader(program, fs)
+                    GLES20.glLinkProgram(program)
+                    GLES20.glDeleteShader(vs)
+                    GLES20.glDeleteShader(fs)
+
+                    val textures = IntArray(1)
+                    GLES20.glGenTextures(1, textures, 0)
+                    val texId = textures[0]
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+                    val coords = floatArrayOf(
+                        -1f, -1f, 0f, 1f,
+                         1f, -1f, 1f, 1f,
+                        -1f,  1f, 0f, 0f,
+                         1f,  1f, 1f, 0f
+                    )
+                    val vBuf = ByteBuffer.allocateDirect(coords.size * 4)
+                        .order(ByteOrder.nativeOrder())
+                        .asFloatBuffer()
+                        .apply { put(coords); position(0) }
+
+                    EncoderSurfaceRenderer(width, height, display, context, eglSurface, program, texId, vBuf)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "EGL14 encoder surface init failed, falling back to Canvas lock: ${t.message}")
+                    runCatching { if (eglSurface !== EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, eglSurface) }
+                    runCatching { if (context !== EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context) }
+                    runCatching { if (display !== EGL14.EGL_NO_DISPLAY) EGL14.eglTerminate(display) }
+                    null
+                }
+            }
+
+            private fun compileShader(type: Int, src: String): Int {
+                val s = GLES20.glCreateShader(type)
+                GLES20.glShaderSource(s, src)
+                GLES20.glCompileShader(s)
+                return s
+            }
+        }
+    }
+
+    internal suspend fun ensureVideoCutoutsBakedForExport(
+        context: Context,
+        config: ExportConfig,
+        onProgress: (Float, String) -> Unit
+    ) {
+        val unbakedVideoLayers = config.layers.filter { layer ->
+            if (layer.hidden || config.hiddenTracks.contains(layer.trackType)) return@filter false
+            if (!layer.aiCutoutEnabled || layer.uri == null) return@filter false
+            if (!layer.mediaType.equals("Video", ignoreCase = true)) return@filter false
+            val cSig = CutoutFrameBaker.buildCutoutSignature(
+                clipId = layer.clipId,
+                uriString = layer.uri.toString(),
+                sourceOffsetSecs = layer.sourceOffsetSecs,
+                durationSecs = layer.durationSecs,
+                speedMultiplier = layer.speedMultiplier,
+                targetMode = layer.aiCutoutTargetMode,
+                actionMode = layer.aiCutoutActionMode,
+                anchorX = layer.aiCutoutAnchorX,
+                anchorY = layer.aiCutoutAnchorY,
+                feather = layer.aiCutoutFeather,
+                objectAdjust = layer.aiCutoutObjectAdjust,
+                customPoints = layer.aiCutoutCustomPoints,
+                engine = layer.aiCutoutEngine
+            )
+            !CutoutFrameBaker.hasBakedManifest(context, layer.clipId, cSig)
+        }
+        if (unbakedVideoLayers.isEmpty()) return
+
+        val layerCount = unbakedVideoLayers.size.coerceAtLeast(1)
+        unbakedVideoLayers.forEachIndexed { idx, layer ->
+            coroutineContext.ensureActive()
+            val uri = layer.uri ?: return@forEachIndexed
+            val cSig = CutoutFrameBaker.buildCutoutSignature(
+                clipId = layer.clipId,
+                uriString = uri.toString(),
+                sourceOffsetSecs = layer.sourceOffsetSecs,
+                durationSecs = layer.durationSecs,
+                speedMultiplier = layer.speedMultiplier,
+                targetMode = layer.aiCutoutTargetMode,
+                actionMode = layer.aiCutoutActionMode,
+                anchorX = layer.aiCutoutAnchorX,
+                anchorY = layer.aiCutoutAnchorY,
+                feather = layer.aiCutoutFeather,
+                objectAdjust = layer.aiCutoutObjectAdjust,
+                customPoints = layer.aiCutoutCustomPoints,
+                engine = layer.aiCutoutEngine
+            )
+            val callerCtx = coroutineContext
+            CutoutFrameBaker.bakeVideoCutoutFrames(
+                context = context,
+                clipId = layer.clipId,
+                uri = uri,
+                sourceOffsetSecs = layer.sourceOffsetSecs,
+                clipDurationSecs = layer.durationSecs,
+                speedMultiplier = layer.speedMultiplier,
+                targetMode = layer.aiCutoutTargetMode,
+                actionMode = layer.aiCutoutActionMode,
+                anchorX = layer.aiCutoutAnchorX,
+                anchorY = layer.aiCutoutAnchorY,
+                feather = layer.aiCutoutFeather,
+                objectAdjust = layer.aiCutoutObjectAdjust,
+                customPoints = layer.aiCutoutCustomPoints,
+                signature = cSig,
+                isSessionValid = { callerCtx.isActive },
+                onProgress = { processed, total, pct ->
+                    val segSpan = 14f / layerCount
+                    val overall = 6f + idx * segSpan + (pct / 100f) * segSpan
+                    onProgress(
+                        overall.coerceIn(6f, 20f),
+                        "Preparing Cutout layer ${idx + 1}/$layerCount ($processed/$total frames)..."
+                    )
+                },
+                engine = layer.aiCutoutEngine
+            )
+        }
+    }
+
     private suspend fun exportWithMultiLayerCompositor(
         context: Context,
         primaryInputUri: Uri,
@@ -1679,10 +1976,14 @@ object Media3VideoExporter {
     ): Boolean = withContext(Dispatchers.Default) {
         val extractor = MediaExtractor()
         val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        val seqExtractors = mutableMapOf<String, CutoutFrameBaker.SequentialVideoFrameExtractor>()
         val cachedPhotos = mutableMapOf<String, Bitmap>()
+        val lastDecodedVideoFrames = mutableMapOf<String, Pair<Long, Bitmap>>()
         var videoEncoder: MediaCodec? = null
         var inputSurface: Surface? = null
+        var eglRenderer: EncoderSurfaceRenderer? = null
         var muxer: MediaMuxer? = null
+        var muxerStarted = false
 
         try {
             val effectiveConfig = if (config.layers.isNotEmpty()) {
@@ -1722,13 +2023,49 @@ object Media3VideoExporter {
                 config.copy(layers = listOf(mainSpec))
             }
 
-            // Prepare photo bitmaps & video retrievers for every visual layer
+            ensureVideoCutoutsBakedForExport(context, effectiveConfig, onProgress)
+
+            val encWidth = (targetWidth / 2) * 2
+            val encHeight = (targetHeight / 2) * 2
+            val seqMaxDim = maxOf(encWidth, encHeight).coerceIn(720, 1920)
+
+            // Prepare photo bitmaps, sequential video decoders & fallback retrievers for every visual layer
             for (layer in effectiveConfig.layers) {
+                coroutineContext.ensureActive()
                 val uri = layer.uri ?: continue
                 if (layer.mediaType.equals("Photo", ignoreCase = true)) {
                     decodePhotoBitmap(context, uri)?.let { cachedPhotos[layer.clipId] = it }
                 } else if (layer.mediaType.equals("Video", ignoreCase = true)) {
-                    openRetrieverForUri(context, uri)?.let { retrievers[layer.clipId] = it }
+                    val hasBakedCutout = layer.aiCutoutEnabled && CutoutFrameBaker.hasBakedManifest(
+                        context,
+                        layer.clipId,
+                        CutoutFrameBaker.buildCutoutSignature(
+                            clipId = layer.clipId,
+                            uriString = uri.toString(),
+                            sourceOffsetSecs = layer.sourceOffsetSecs,
+                            durationSecs = layer.durationSecs,
+                            speedMultiplier = layer.speedMultiplier,
+                            targetMode = layer.aiCutoutTargetMode,
+                            actionMode = layer.aiCutoutActionMode,
+                            anchorX = layer.aiCutoutAnchorX,
+                            anchorY = layer.aiCutoutAnchorY,
+                            feather = layer.aiCutoutFeather,
+                            objectAdjust = layer.aiCutoutObjectAdjust,
+                            customPoints = layer.aiCutoutCustomPoints,
+                            engine = layer.aiCutoutEngine
+                        )
+                    )
+                    if (!hasBakedCutout && layer.speedMultiplier > 0f) {
+                        CutoutFrameBaker.SequentialVideoFrameExtractor.tryOpen(
+                            context = context,
+                            uri = uri,
+                            sourceOffsetSecs = layer.sourceOffsetSecs,
+                            maxDim = seqMaxDim
+                        )?.let { seqExtractors[layer.clipId] = it }
+                    }
+                    if (!hasBakedCutout && !seqExtractors.containsKey(layer.clipId)) {
+                        openRetrieverForUri(context, uri)?.let { retrievers[layer.clipId] = it }
+                    }
                 }
             }
 
@@ -1786,8 +2123,6 @@ object Media3VideoExporter {
             }
 
             val bitrate = estimateBitrateBps(config.resolution, config.fps).coerceIn(1_500_000L, 28_000_000L).toInt()
-            val encWidth = (targetWidth / 2) * 2
-            val encHeight = (targetHeight / 2) * 2
             val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encWidth, encHeight).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
@@ -1799,20 +2134,30 @@ object Media3VideoExporter {
             videoEncoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             inputSurface = videoEncoder.createInputSurface()
             videoEncoder.start()
+            eglRenderer = EncoderSurfaceRenderer.tryCreate(inputSurface, encWidth, encHeight)
 
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var muxerVideoTrack = -1
             var muxerAudioTrack = -1
-            var muxerStarted = false
 
             val bufferInfo = MediaCodec.BufferInfo()
             val drainEncoder: (Boolean) -> Unit = { endOfStream ->
-                if (endOfStream) videoEncoder?.signalEndOfInputStream()
+                if (endOfStream) {
+                    runCatching { videoEncoder?.signalEndOfInputStream() }
+                }
                 var done = false
+                var eosSpin = 0
                 while (!done) {
                     val outIdx = videoEncoder?.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 2_000L) ?: break
                     when {
-                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) done = true
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (!endOfStream) {
+                                done = true
+                            } else if (++eosSpin > 300 || (!muxerStarted && eosSpin > 40)) {
+                                Log.w(TAG, "Encoder EOS wait capped (muxerStarted=$muxerStarted, spin=$eosSpin)")
+                                done = true
+                            }
+                        }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (!muxerStarted) {
                                 muxerVideoTrack = muxer!!.addTrack(videoEncoder!!.outputFormat)
@@ -1844,6 +2189,7 @@ object Media3VideoExporter {
             onProgress(20f, "Compositing multi-layer frames (${framePtsList.size} frames)...")
             val totalFrames = framePtsList.size.coerceAtLeast(1)
             for ((idx, srcPtsUs) in framePtsList.withIndex()) {
+                coroutineContext.ensureActive()
                 val relUs = (srcPtsUs - startUs).coerceAtLeast(0L)
                 val projectTimeSecs = computeFrameTimeSecs(relUs, effectiveTrimStartSecs, effectiveConfig)
 
@@ -1875,16 +2221,18 @@ object Media3VideoExporter {
                                 anchorY = layer.aiCutoutAnchorY,
                                 feather = layer.aiCutoutFeather,
                                 objectAdjust = layer.aiCutoutObjectAdjust,
-                                customPoints = layer.aiCutoutCustomPoints
+                                customPoints = layer.aiCutoutCustomPoints,
+                                engine = layer.aiCutoutEngine
                             )
                             if (CutoutFrameBaker.hasBakedManifest(context, layer.clipId, cSig)) {
+                                val resolvedFps = CutoutFrameBaker.resolveBakedFps(context, layer.clipId, cSig, nativeFps)
                                 CutoutFrameBaker.getBakedFrameForExportSync(
                                     context = context,
                                     clipId = layer.clipId,
                                     signature = cSig,
                                     localSourceTimeSecs = localSourceSecs,
                                     sourceOffsetSecs = layer.sourceOffsetSecs,
-                                    fps = nativeFps
+                                    fps = resolvedFps
                                 )
                             } else null
                         } else null
@@ -1920,14 +2268,33 @@ object Media3VideoExporter {
                             frameLayerBitmaps[layer.clipId] = bakedChromaBmp
                             preBakedChromaIds.add(layer.clipId)
                         } else {
-                            val r = retrievers[layer.clipId]
-                            if (r != null) {
-                                val localUs = (localSourceSecs * 1_000_000f).toLong()
-                                val bmp = r.getFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                                    ?: r.getFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                if (bmp != null) {
-                                    frameLayerBitmaps[layer.clipId] = bmp
-                                    transientBitmaps.add(bmp)
+                            val localUs = (localSourceSecs * 1_000_000f).toLong().coerceAtLeast(0L)
+                            val cachedLayer = lastDecodedVideoFrames[layer.clipId]
+                            val cachedMatch = cachedLayer?.takeIf { (qUs, b) -> kotlin.math.abs(qUs - localUs) < 4_000L && !b.isRecycled }?.second
+                            if (cachedMatch != null) {
+                                frameLayerBitmaps[layer.clipId] = cachedMatch
+                            } else {
+                                val seqExt = seqExtractors[layer.clipId]
+                                val seqBmp = seqExt?.decodeFrameAt(localUs)
+                                val decodedBmp = seqBmp ?: run {
+                                    val r = retrievers[layer.clipId] ?: layer.uri?.let { u ->
+                                        openRetrieverForUri(context, u)?.also { retrievers[layer.clipId] = it }
+                                    }
+                                    if (r != null) {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                            r.getScaledFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST, encWidth, encHeight)
+                                                ?: r.getScaledFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, encWidth, encHeight)
+                                        } else {
+                                            r.getFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                                                ?: r.getFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                        }
+                                    } else null
+                                }
+                                if (decodedBmp != null && !decodedBmp.isRecycled) {
+                                    lastDecodedVideoFrames.put(layer.clipId, localUs to decodedBmp)?.second?.let { stale ->
+                                        if (stale !== decodedBmp && !stale.isRecycled) transientBitmaps.add(stale)
+                                    }
+                                    frameLayerBitmaps[layer.clipId] = decodedBmp
                                 }
                             }
                         }
@@ -1946,25 +2313,32 @@ object Media3VideoExporter {
                         preBakedCutoutClipIds = preBakedCutoutIds,
                         appContext = context
                     )
-                    val canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        inputSurface.lockHardwareCanvas()
-                    } else {
-                        inputSurface.lockCanvas(null)
-                    }
                     try {
-                        canvas.drawBitmap(compositeBmp, 0f, 0f, null)
+                        val gl = eglRenderer
+                        if (gl != null) {
+                            gl.drawBitmapFrame(compositeBmp, relUs)
+                        } else {
+                            val canvas = inputSurface.lockCanvas(null)
+                            try {
+                                canvas.drawBitmap(compositeBmp, 0f, 0f, null)
+                            } finally {
+                                inputSurface.unlockCanvasAndPost(canvas)
+                            }
+                        }
                     } finally {
-                        inputSurface.unlockCanvasAndPost(canvas)
                         if (!compositeBmp.isRecycled) compositeBmp.recycle()
                         transientBitmaps.forEach { if (!it.isRecycled) it.recycle() }
                     }
                     drainEncoder(false)
+                } else {
+                    transientBitmaps.forEach { if (!it.isRecycled) it.recycle() }
                 }
 
                 val pct = 20f + ((idx + 1).toFloat() / totalFrames.toFloat()) * 65f
                 onProgress(pct, "Compositing frame ${idx + 1}/$totalFrames...")
             }
 
+            onProgress(86f, "Finalizing video encoder stream...")
             drainEncoder(true)
 
             if (hasPrimaryExtractor && muxerStarted && audioTrackIndex >= 0 && muxerAudioTrack >= 0) {
@@ -1972,15 +2346,23 @@ object Media3VideoExporter {
                 extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 val audioBuf = ByteBuffer.allocate(256 * 1024)
                 val audioInfo = MediaCodec.BufferInfo()
-                while (true) {
+                var lastAudioPtsUs = -1L
+                while (coroutineContext.isActive) {
                     val sampleSize = extractor.readSampleData(audioBuf, 0)
                     if (sampleSize < 0) break
                     val pts = extractor.sampleTime
                     if (pts > endUs) break
                     if (pts >= startUs) {
+                        val rawAudioPts = (pts - startUs).coerceAtLeast(0L)
+                        val monoAudioPts = if (lastAudioPtsUs >= 0L && rawAudioPts <= lastAudioPtsUs) {
+                            lastAudioPtsUs + 1L
+                        } else {
+                            rawAudioPts
+                        }
+                        lastAudioPtsUs = monoAudioPts
                         audioInfo.offset = 0
                         audioInfo.size = sampleSize
-                        audioInfo.presentationTimeUs = (pts - startUs).coerceAtLeast(0L)
+                        audioInfo.presentationTimeUs = monoAudioPts
                         val sampleFlags = extractor.sampleFlags
                         var codecFlags = 0
                         if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
@@ -1988,21 +2370,26 @@ object Media3VideoExporter {
                         audioInfo.flags = codecFlags
                         muxer?.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
                     }
-                    extractor.advance()
+                    if (!extractor.advance()) break
                 }
             }
 
             outputFile.exists() && outputFile.length() > 0L
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e(TAG, "Multi-layer compositor export failed: ${e.message}", e)
             false
         } finally {
             cachedPhotos.values.forEach { if (!it.isRecycled) it.recycle() }
+            lastDecodedVideoFrames.values.forEach { (_, bmp) -> if (!bmp.isRecycled) bmp.recycle() }
+            seqExtractors.values.forEach { runCatching { it.close() } }
             retrievers.values.forEach { try { it.release() } catch (_: Exception) {} }
             try { videoEncoder?.stop() } catch (_: Exception) {}
             try { videoEncoder?.release() } catch (_: Exception) {}
+            try { eglRenderer?.release() } catch (_: Exception) {}
             try { inputSurface?.release() } catch (_: Exception) {}
-            try { muxer?.stop() } catch (_: Exception) {}
+            try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
             try { muxer?.release() } catch (_: Exception) {}
             try { extractor.release() } catch (_: Exception) {}
         }
@@ -2021,7 +2408,9 @@ object Media3VideoExporter {
         onProgress: (Float, String) -> Unit
     ): String? = withContext(Dispatchers.Default) {
         val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        val seqExtractors = mutableMapOf<String, CutoutFrameBaker.SequentialVideoFrameExtractor>()
         val cachedPhotos = mutableMapOf<String, Bitmap>()
+        val lastDecodedVideoFrames = mutableMapOf<String, Pair<Long, Bitmap>>()
         val tmpDir = File(context.cacheDir, "webm_alpha_tmp_${System.currentTimeMillis()}").apply { mkdirs() }
         var tempCopiedAudioFile: File? = null
         try {
@@ -2062,12 +2451,48 @@ object Media3VideoExporter {
                 config.copy(layers = listOf(mainSpec))
             }
 
+            ensureVideoCutoutsBakedForExport(context, effectiveConfig, onProgress)
+
+            val encWidth = (targetWidth / 2) * 2
+            val encHeight = (targetHeight / 2) * 2
+            val seqMaxDim = maxOf(encWidth, encHeight).coerceIn(720, 1920)
+
             for (layer in effectiveConfig.layers) {
+                coroutineContext.ensureActive()
                 val uri = layer.uri ?: continue
                 if (layer.mediaType.equals("Photo", ignoreCase = true)) {
                     decodePhotoBitmap(context, uri)?.let { cachedPhotos[layer.clipId] = it }
                 } else if (layer.mediaType.equals("Video", ignoreCase = true)) {
-                    openRetrieverForUri(context, uri)?.let { retrievers[layer.clipId] = it }
+                    val hasBakedCutout = layer.aiCutoutEnabled && CutoutFrameBaker.hasBakedManifest(
+                        context,
+                        layer.clipId,
+                        CutoutFrameBaker.buildCutoutSignature(
+                            clipId = layer.clipId,
+                            uriString = uri.toString(),
+                            sourceOffsetSecs = layer.sourceOffsetSecs,
+                            durationSecs = layer.durationSecs,
+                            speedMultiplier = layer.speedMultiplier,
+                            targetMode = layer.aiCutoutTargetMode,
+                            actionMode = layer.aiCutoutActionMode,
+                            anchorX = layer.aiCutoutAnchorX,
+                            anchorY = layer.aiCutoutAnchorY,
+                            feather = layer.aiCutoutFeather,
+                            objectAdjust = layer.aiCutoutObjectAdjust,
+                            customPoints = layer.aiCutoutCustomPoints,
+                            engine = layer.aiCutoutEngine
+                        )
+                    )
+                    if (!hasBakedCutout && layer.speedMultiplier > 0f) {
+                        CutoutFrameBaker.SequentialVideoFrameExtractor.tryOpen(
+                            context = context,
+                            uri = uri,
+                            sourceOffsetSecs = layer.sourceOffsetSecs,
+                            maxDim = seqMaxDim
+                        )?.let { seqExtractors[layer.clipId] = it }
+                    }
+                    if (!hasBakedCutout && !seqExtractors.containsKey(layer.clipId)) {
+                        openRetrieverForUri(context, uri)?.let { retrievers[layer.clipId] = it }
+                    }
                 }
             }
 
@@ -2096,8 +2521,6 @@ object Media3VideoExporter {
                 }
             }
 
-            val encWidth = (targetWidth / 2) * 2
-            val encHeight = (targetHeight / 2) * 2
             val totalFrames = framePtsList.size.coerceAtLeast(1)
             var firstAlphaFrameIdx = -1
             var anyAlphaExpectation = effectiveConfig.layers.any {
@@ -2106,6 +2529,7 @@ object Media3VideoExporter {
 
             onProgress(15f, "Rendering $totalFrames RGBA frames with transparent canvas...")
             for ((idx, srcPtsUs) in framePtsList.withIndex()) {
+                coroutineContext.ensureActive()
                 val relUs = (srcPtsUs - startUs).coerceAtLeast(0L)
                 val projectTimeSecs = computeFrameTimeSecs(relUs, effectiveTrimStartSecs, effectiveConfig)
                 val frameLayerBitmaps = mutableMapOf<String, Bitmap>()
@@ -2136,16 +2560,18 @@ object Media3VideoExporter {
                                 anchorY = layer.aiCutoutAnchorY,
                                 feather = layer.aiCutoutFeather,
                                 objectAdjust = layer.aiCutoutObjectAdjust,
-                                customPoints = layer.aiCutoutCustomPoints
+                                customPoints = layer.aiCutoutCustomPoints,
+                                engine = layer.aiCutoutEngine
                             )
                             if (CutoutFrameBaker.hasBakedManifest(context, layer.clipId, cSig)) {
+                                val resolvedFps = CutoutFrameBaker.resolveBakedFps(context, layer.clipId, cSig, nativeFps)
                                 CutoutFrameBaker.getBakedFrameForExportSync(
                                     context = context,
                                     clipId = layer.clipId,
                                     signature = cSig,
                                     localSourceTimeSecs = localSourceSecs,
                                     sourceOffsetSecs = layer.sourceOffsetSecs,
-                                    fps = nativeFps
+                                    fps = resolvedFps
                                 )
                             } else null
                         } else null
@@ -2181,14 +2607,33 @@ object Media3VideoExporter {
                             frameLayerBitmaps[layer.clipId] = bakedChromaBmp
                             preBakedChromaIds.add(layer.clipId)
                         } else {
-                            val r = retrievers[layer.clipId]
-                            if (r != null) {
-                                val localUs = (localSourceSecs * 1_000_000f).toLong()
-                                val bmp = r.getFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                                    ?: r.getFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                if (bmp != null) {
-                                    frameLayerBitmaps[layer.clipId] = bmp
-                                    transientBitmaps.add(bmp)
+                            val localUs = (localSourceSecs * 1_000_000f).toLong().coerceAtLeast(0L)
+                            val cachedLayer = lastDecodedVideoFrames[layer.clipId]
+                            val cachedMatch = cachedLayer?.takeIf { (qUs, b) -> kotlin.math.abs(qUs - localUs) < 4_000L && !b.isRecycled }?.second
+                            if (cachedMatch != null) {
+                                frameLayerBitmaps[layer.clipId] = cachedMatch
+                            } else {
+                                val seqExt = seqExtractors[layer.clipId]
+                                val seqBmp = seqExt?.decodeFrameAt(localUs)
+                                val decodedBmp = seqBmp ?: run {
+                                    val r = retrievers[layer.clipId] ?: layer.uri?.let { u ->
+                                        openRetrieverForUri(context, u)?.also { retrievers[layer.clipId] = it }
+                                    }
+                                    if (r != null) {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                            r.getScaledFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST, encWidth, encHeight)
+                                                ?: r.getScaledFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, encWidth, encHeight)
+                                        } else {
+                                            r.getFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                                                ?: r.getFrameAtTime(localUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                        }
+                                    } else null
+                                }
+                                if (decodedBmp != null && !decodedBmp.isRecycled) {
+                                    lastDecodedVideoFrames.put(layer.clipId, localUs to decodedBmp)?.second?.let { stale ->
+                                        if (stale !== decodedBmp && !stale.isRecycled) transientBitmaps.add(stale)
+                                    }
+                                    frameLayerBitmaps[layer.clipId] = decodedBmp
                                 }
                             }
                         }
@@ -2293,11 +2738,15 @@ object Media3VideoExporter {
             }
             Log.i(TAG, verifyRes.reason)
             null
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Log.e(TAG, "WebM Alpha export failed: ${t.message}", t)
             t.message ?: "WebM Alpha export failed"
         } finally {
             cachedPhotos.values.forEach { if (!it.isRecycled) it.recycle() }
+            lastDecodedVideoFrames.values.forEach { (_, bmp) -> if (!bmp.isRecycled) bmp.recycle() }
+            seqExtractors.values.forEach { runCatching { it.close() } }
             retrievers.values.forEach { try { it.release() } catch (_: Exception) {} }
             try { tempCopiedAudioFile?.delete() } catch (_: Exception) {}
             try { tmpDir.deleteRecursively() } catch (_: Exception) {}
@@ -2380,14 +2829,49 @@ object Media3VideoExporter {
         onProgress(20f, "Locating frame at ${String.format(Locale.US, "%.2f", timeSecs)}s...")
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(context, inputUri)
-            val timeUs = (timeSecs.coerceAtLeast(0f) * 1_000_000L).toLong()
             onProgress(50f, "Extracting pristine bitmap frame...")
-            val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 1920, 1080)
+            val isImage = CutoutSegmentationHelper.isImageMedia(context, inputUri, null)
+            val bitmap: Bitmap? = if (isImage) {
+                CutoutSegmentationHelper.getMediaBitmap(context, inputUri, "Photo", timeSecs, 1920)
             } else {
-                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-            } ?: Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+                var opened = false
+                if (inputUri.scheme == "file" && !inputUri.path.isNullOrBlank()) {
+                    val f = File(inputUri.path!!)
+                    if (f.exists() && f.length() > 0L) {
+                        retriever.setDataSource(f.absolutePath)
+                        opened = true
+                    }
+                }
+                if (!opened) {
+                    try {
+                        context.contentResolver.openFileDescriptor(inputUri, "r")?.use { pfd ->
+                            retriever.setDataSource(pfd.fileDescriptor)
+                            opened = true
+                        }
+                    } catch (_: Exception) { }
+                }
+                if (!opened) {
+                    retriever.setDataSource(context, inputUri)
+                }
+                val timeUs = (timeSecs.coerceAtLeast(0f) * 1_000_000L).toLong()
+                val extracted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 1920, 1080)
+                } else {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                }
+                extracted ?: CutoutSegmentationHelper.getMediaBitmap(context, inputUri, null, timeSecs, 1920)
+            }
+            if (bitmap == null) {
+                return@withContext ExportResult(
+                    success = false,
+                    outputFile = null,
+                    outputUri = null,
+                    outputResolution = "0x0",
+                    outputFps = "1 Frame (PNG)",
+                    fileSizeBytes = 0L,
+                    errorMessage = "Could not decode frame or image from selected file"
+                )
+            }
 
             onProgress(80f, "Encoding lossless PNG image...")
             val outputFileName = "Frame_${System.currentTimeMillis()}_${String.format(Locale.US, "%.1fs", timeSecs)}.png"

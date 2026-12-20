@@ -4,22 +4,19 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.framework.image.ByteBufferExtractor
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.imagesegmenter.ImageSegmenter
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import java.io.File
-import java.nio.ByteBuffer
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Lightweight on-device MediaPipe proposal detectors feeding genuine spatial prompts into [Sam2OnnxEngine]:
- *  - Object Mode: `efficientdet_lite0.tflite` (80 general COCO categories — cars, bikes, people, animals, products, etc.)
- *  - Body Mode: `efficientdet_lite0` ("person") + `selfie_multiclass_256x256.tflite` (hair, skin, clothes, accessories)
- *    preserving distinct persistent person object IDs across frames.
+ * Lightweight on-device object proposal detector feeding spatial prompts into [Sam2OnnxEngine] (SAM 3.1):
+ *  - Object Mode: `efficientdet_lite0.tflite` (80 COCO categories)
+ *  - Body Mode: `efficientdet_lite0` ("person") + aim anchor preserving persistent person object IDs across frames.
  */
 object OnDeviceObjectProposalHelper {
 
@@ -61,9 +58,9 @@ object OnDeviceObjectProposalHelper {
 
     fun openSession(context: Context): ProposalSession {
         testSessionFactory?.let { return it(context) }
-        if (!Sam2ModelManager.areAllModelsVerified(context)) {
+        if (!Sam2ModelManager.areBodyModelsVerified(context) && !Sam2ModelManager.areAllModelsVerified(context)) {
             throw Sam2ModelNotReadyException(
-                "Proposal models (efficientdet_lite0 / selfie_multiclass) are not verified on disk."
+                "Proposal model (efficientdet_lite0) is not verified on disk."
             )
         }
         return AndroidMediaPipeProposalSession(context)
@@ -80,18 +77,10 @@ object OnDeviceObjectProposalHelper {
         private var objectDetectorAttempted = false
 
         @Volatile
-        private var bodyMulticlassSegmenter: ImageSegmenter? = null
-        @Volatile
-        private var bodySegmenterAttempted = false
-
-        @Volatile
         private var closedFlag = false
 
-        private var reusableBodyMaskBytes: ByteArray? = null
         private var cachedDetBitmapKey: Long = 0L
         private var cachedDetectedBoxes: List<DetectedBox>? = null
-        private var cachedBodySegBitmapKey: Long = 0L
-        private var cachedBodySegCues: BodySegCues? = null
 
         private fun computeFrameKey(bmp: Bitmap): Long {
             val w = bmp.width
@@ -108,6 +97,34 @@ object OnDeviceObjectProposalHelper {
             return hash
         }
 
+        /**
+         * Creates an owned, freshly allocated ARGB_8888 bitmap (`!== source`) capped at [maxDim]
+         * because `MPImage.close()` unconditionally recycles its underlying Android `Bitmap`.
+         */
+        private fun createOwnedInferBitmap(source: Bitmap, maxDim: Int = 384): Bitmap? {
+            if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
+            val sw = source.width
+            val sh = source.height
+            val longSide = max(sw, sh)
+            val scaledOrCopied = if (longSide > maxDim) {
+                val scale = maxDim.toFloat() / longSide.toFloat()
+                val dw = (sw * scale).toInt().coerceAtLeast(2)
+                val dh = (sh * scale).toInt().coerceAtLeast(2)
+                Bitmap.createScaledBitmap(source, dw, dh, true)
+            } else {
+                source.copy(Bitmap.Config.ARGB_8888, false)
+            } ?: return null
+
+            if (scaledOrCopied === source || scaledOrCopied.config != Bitmap.Config.ARGB_8888) {
+                val argb = scaledOrCopied.copy(Bitmap.Config.ARGB_8888, false)
+                if (scaledOrCopied !== source && !scaledOrCopied.isRecycled) {
+                    scaledOrCopied.recycle()
+                }
+                return argb
+            }
+            return scaledOrCopied
+        }
+
         private fun getOrCreateObjectDetector(): ObjectDetector? {
             if (objectDetectorAttempted) return objectDetector
             return synchronized(initLock) {
@@ -115,46 +132,39 @@ object OnDeviceObjectProposalHelper {
                 objectDetectorAttempted = true
                 val detFile: File = Sam2ModelManager.artifactFile(appContext, "efficientdet_lite0")
                 objectDetector = try {
-                    val baseOpts = BaseOptions.builder()
+                    val cpuOpts = BaseOptions.builder()
                         .setModelAssetPath(detFile.absolutePath)
+                        .setDelegate(Delegate.CPU)
                         .build()
-                    val opts = ObjectDetector.ObjectDetectorOptions.builder()
-                        .setBaseOptions(baseOpts)
-                        .setRunningMode(RunningMode.IMAGE)
-                        .setMaxResults(10)
-                        .setScoreThreshold(0.22f)
-                        .build()
-                    ObjectDetector.createFromOptions(appContext, opts)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "ObjectDetector init error: ${t.message}")
-                    null
+                    ObjectDetector.createFromOptions(
+                        appContext,
+                        ObjectDetector.ObjectDetectorOptions.builder()
+                            .setBaseOptions(cpuOpts)
+                            .setRunningMode(RunningMode.IMAGE)
+                            .setMaxResults(10)
+                            .setScoreThreshold(0.22f)
+                            .build()
+                    )
+                } catch (_: Throwable) {
+                    try {
+                        val plainOpts = BaseOptions.builder()
+                            .setModelAssetPath(detFile.absolutePath)
+                            .build()
+                        ObjectDetector.createFromOptions(
+                            appContext,
+                            ObjectDetector.ObjectDetectorOptions.builder()
+                                .setBaseOptions(plainOpts)
+                                .setRunningMode(RunningMode.IMAGE)
+                                .setMaxResults(10)
+                                .setScoreThreshold(0.22f)
+                                .build()
+                        )
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "ObjectDetector init error: ${t.message}")
+                        null
+                    }
                 }
                 objectDetector
-            }
-        }
-
-        private fun getOrCreateBodySegmenter(): ImageSegmenter? {
-            if (bodySegmenterAttempted) return bodyMulticlassSegmenter
-            return synchronized(initLock) {
-                if (bodySegmenterAttempted) return@synchronized bodyMulticlassSegmenter
-                bodySegmenterAttempted = true
-                val segFile: File = Sam2ModelManager.artifactFile(appContext, "selfie_multiclass")
-                bodyMulticlassSegmenter = try {
-                    val baseOpts = BaseOptions.builder()
-                        .setModelAssetPath(segFile.absolutePath)
-                        .build()
-                    val opts = ImageSegmenter.ImageSegmenterOptions.builder()
-                        .setBaseOptions(baseOpts)
-                        .setRunningMode(RunningMode.IMAGE)
-                        .setOutputCategoryMask(true)
-                        .setOutputConfidenceMasks(false)
-                        .build()
-                    ImageSegmenter.createFromOptions(appContext, opts)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Selfie multiclass ImageSegmenter init error: ${t.message}")
-                    null
-                }
-                bodyMulticlassSegmenter
             }
         }
 
@@ -166,57 +176,56 @@ object OnDeviceObjectProposalHelper {
                     runCatching { objectDetector?.close() }
                     objectDetector = null
                     objectDetectorAttempted = false
-                    runCatching { bodyMulticlassSegmenter?.close() }
-                    bodyMulticlassSegmenter = null
-                    bodySegmenterAttempted = false
-                    reusableBodyMaskBytes = null
-                } else if (norm == MediaPipeCutoutEngine.TARGET_OBJECT) {
-                    runCatching { bodyMulticlassSegmenter?.close() }
-                    bodyMulticlassSegmenter = null
-                    bodySegmenterAttempted = false
-                    reusableBodyMaskBytes = null
-                    cachedBodySegBitmapKey = 0L
-                    cachedBodySegCues = null
                 }
             }
         }
 
         private fun detectAllBoxes(bitmap: Bitmap): List<DetectedBox> {
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return emptyList()
             val frameKey = computeFrameKey(bitmap)
             synchronized(initLock) {
                 if (closedFlag) return emptyList()
                 cachedDetectedBoxes?.takeIf { cachedDetBitmapKey == frameKey }?.let { return it }
             }
-            val argb = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
-            return synchronized(initLock) {
-                if (closedFlag) return@synchronized emptyList()
-                cachedDetectedBoxes?.takeIf { cachedDetBitmapKey == frameKey }?.let { return@synchronized it }
-                val det = getOrCreateObjectDetector() ?: return@synchronized emptyList()
-                try {
-                    val w = argb.width.toFloat().coerceAtLeast(1f)
-                    val h = argb.height.toFloat().coerceAtLeast(1f)
-                    val res = det.detect(BitmapImageBuilder(argb).build())
-                    val boxes = res.detections().mapNotNull { d ->
-                        val cat = d.categories().firstOrNull()
-                        val label = cat?.categoryName()?.lowercase()?.trim().orEmpty()
-                        val score = cat?.score() ?: 0f
-                        val box = d.boundingBox()
-                        val minX = (box.left / w).coerceIn(0f, 1f)
-                        val minY = (box.top / h).coerceIn(0f, 1f)
-                        val maxX = (box.right / w).coerceIn(0f, 1f)
-                        val maxY = (box.bottom / h).coerceIn(0f, 1f)
-                        if (maxX - minX < 0.02f || maxY - minY < 0.02f) null
-                        else DetectedBox(label, score, minX, minY, maxX, maxY)
+            val inferBmp = createOwnedInferBitmap(bitmap, 512) ?: return emptyList()
+            var mpInput: com.google.mediapipe.framework.image.MPImage? = null
+            return try {
+                synchronized(initLock) {
+                    if (closedFlag) return@synchronized emptyList()
+                    cachedDetectedBoxes?.takeIf { cachedDetBitmapKey == frameKey }?.let { return@synchronized it }
+                    val det = getOrCreateObjectDetector() ?: return@synchronized emptyList()
+                    try {
+                        val w = inferBmp.width.toFloat().coerceAtLeast(1f)
+                        val h = inferBmp.height.toFloat().coerceAtLeast(1f)
+                        mpInput = BitmapImageBuilder(inferBmp).build()
+                        val res = det.detect(mpInput)
+                        val boxes = res.detections().mapNotNull { d ->
+                            val cat = d.categories().firstOrNull()
+                            val label = cat?.categoryName()?.lowercase()?.trim().orEmpty()
+                            val score = cat?.score() ?: 0f
+                            val box = d.boundingBox()
+                            val minX = (box.left / w).coerceIn(0f, 1f)
+                            val minY = (box.top / h).coerceIn(0f, 1f)
+                            val maxX = (box.right / w).coerceIn(0f, 1f)
+                            val maxY = (box.bottom / h).coerceIn(0f, 1f)
+                            if (maxX - minX < 0.02f || maxY - minY < 0.02f) null
+                            else DetectedBox(label, score, minX, minY, maxX, maxY)
+                        }
+                        cachedDetBitmapKey = frameKey
+                        cachedDetectedBoxes = boxes
+                        boxes
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "ObjectDetector inference error: ${t.message}")
+                        emptyList()
                     }
-                    cachedDetBitmapKey = frameKey
-                    cachedDetectedBoxes = boxes
-                    boxes
-                } catch (t: Throwable) {
-                    Log.w(TAG, "ObjectDetector inference error: ${t.message}")
-                    emptyList()
                 }
-            }.also {
-                if (argb !== bitmap && !argb.isRecycled) argb.recycle()
+            } finally {
+                runCatching { mpInput?.close() }
+                if (inferBmp !== bitmap && !inferBmp.isRecycled &&
+                    !android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+                ) {
+                    inferBmp.recycle()
+                }
             }
         }
 
@@ -236,48 +245,13 @@ object OnDeviceObjectProposalHelper {
             previousPersonCentroids: Map<Int, Pair<Float, Float>>
         ): Pair<List<Sam2PromptGroup>, Map<Int, Pair<Float, Float>>> {
             val personBoxes = detectAllBoxes(bitmap).filter { it.label == "person" }
-            val segCues = extractBodyClassCues(bitmap)
             return buildBodyProposalGroups(
                 personBoxes = personBoxes,
-                segCues = segCues,
+                segCues = BodySegCues(emptyList(), emptyList()),
                 anchorX = anchorX,
                 anchorY = anchorY,
                 previousPersonCentroids = previousPersonCentroids
             )
-        }
-
-        private fun extractBodyClassCues(bitmap: Bitmap): BodySegCues {
-            val frameKey = computeFrameKey(bitmap)
-            synchronized(initLock) {
-                if (closedFlag) return BodySegCues(emptyList(), emptyList())
-                cachedBodySegCues?.takeIf { cachedBodySegBitmapKey == frameKey }?.let { return it }
-            }
-            val argb = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
-            return synchronized(initLock) {
-                if (closedFlag) return@synchronized BodySegCues(emptyList(), emptyList())
-                cachedBodySegCues?.takeIf { cachedBodySegBitmapKey == frameKey }?.let { return@synchronized it }
-                val seg = getOrCreateBodySegmenter() ?: return@synchronized BodySegCues(emptyList(), emptyList())
-                try {
-                    val res = seg.segment(BitmapImageBuilder(argb).build())
-                    val catImg = res.categoryMask().orElse(null) ?: return@synchronized BodySegCues(emptyList(), emptyList())
-                    val mw = catImg.width.coerceAtLeast(1)
-                    val mh = catImg.height.coerceAtLeast(1)
-                    val buf: ByteBuffer = ByteBufferExtractor.extract(catImg)
-                    buf.rewind()
-                    val byteCount = min(mw * mh, buf.remaining())
-                    val bytes = reusableBodyMaskBytes?.takeIf { it.size == byteCount }
-                        ?: ByteArray(byteCount).also { reusableBodyMaskBytes = it }
-                    buf.get(bytes, 0, byteCount)
-                    val cues = extractBodyCuesFromMask(bytes, mw, mh)
-                    cachedBodySegBitmapKey = frameKey
-                    cachedBodySegCues = cues
-                    cues
-                } catch (_: Throwable) {
-                    BodySegCues(emptyList(), emptyList())
-                }
-            }.also {
-                if (argb !== bitmap && !argb.isRecycled) argb.recycle()
-            }
         }
 
         override fun close() {
@@ -287,14 +261,8 @@ object OnDeviceObjectProposalHelper {
                 runCatching { objectDetector?.close() }
                 objectDetector = null
                 objectDetectorAttempted = false
-                runCatching { bodyMulticlassSegmenter?.close() }
-                bodyMulticlassSegmenter = null
-                bodySegmenterAttempted = false
-                reusableBodyMaskBytes = null
                 cachedDetBitmapKey = 0L
                 cachedDetectedBoxes = null
-                cachedBodySegBitmapKey = 0L
-                cachedBodySegCues = null
             }
         }
     }
@@ -308,7 +276,7 @@ object OnDeviceObjectProposalHelper {
     private val OVERSIZED_CONTAINER_LABELS = setOf("tv", "laptop", "dining table", "bed", "book")
 
     /**
-     * Selects Object-mode SAM 2 prompts while filtering out oversized low-confidence screen/furniture
+     * Selects Object-mode SAM 3.1 prompts while filtering out oversized low-confidence screen/furniture
      * false positives (e.g. a mobile video player frame misclassified as `tv` covering >60% of the canvas).
      */
     internal fun buildObjectProposalGroups(
@@ -497,7 +465,21 @@ object OnDeviceObjectProposalHelper {
         val usedIds = mutableSetOf<Int>()
         var nextNewId = (previousPersonCentroids.keys.maxOrNull() ?: 0) + 1
 
-        val sortedBoxes = personBoxes.sortedByDescending { it.score * it.area }
+        val aimedBoxes = if (userMovedAim && personBoxes.size > 1) {
+            val containing = personBoxes.filter { b ->
+                ax in (b.minX - 0.04f)..(b.maxX + 0.04f) &&
+                    ay in (b.minY - 0.04f)..(b.maxY + 0.04f)
+            }
+            if (containing.isNotEmpty()) {
+                listOf(containing.minBy { b -> hypot(b.centerX - ax, b.centerY - ay) })
+            } else {
+                personBoxes
+            }
+        } else {
+            personBoxes
+        }
+
+        val sortedBoxes = aimedBoxes.sortedByDescending { it.score * it.area }
         for (b in sortedBoxes) {
             var bestId: Int? = null
             var bestDist = 0.25f

@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.AccentPrimary
 import com.example.utils.Media3VideoExporter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -90,6 +92,7 @@ fun ExportStudioView(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     var activeResolution by remember { mutableStateOf(selectedResolution) }
     var activeFps by remember { mutableStateOf(selectedFps) }
@@ -100,9 +103,17 @@ fun ExportStudioView(
     var showNotEditedWarning by remember { mutableStateOf(false) }
     var exportProgressPercent by remember { mutableStateOf(0f) }
     var renderingLogsText by remember { mutableStateOf("Initializing Media3 Transformer encoders...") }
+    var activeExportJob by remember { mutableStateOf<Job?>(null) }
     
     var exportedResult by remember { mutableStateOf<Media3VideoExporter.ExportResult?>(null) }
     var sourceMetadata by remember { mutableStateOf<Media3VideoExporter.VideoMetadata?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeExportJob?.cancel()
+            activeExportJob = null
+        }
+    }
 
     // Query source metadata when videoUri is available
     LaunchedEffect(videoUri) {
@@ -424,87 +435,97 @@ fun ExportStudioView(
                                 isExportCompleted = false
                                 exportProgressPercent = 0f
                                 onShareNotify("🚀 Export started: $activeResolution @ ${activeFps}FPS...")
-                                coroutineScope.launch {
-                                    val targetUri = videoUri ?: getExportSampleUri(context)
-                                    val keyframePoints = keyframes.map {
-                                        Media3VideoExporter.KeyframePoint(
-                                            timeSecs = it.timeSecs,
-                                            target = it.target,
-                                            posX = it.posX,
-                                            posY = it.posY,
-                                            scale = it.scale,
-                                            rotation = it.rotation,
-                                            opacity = it.opacity,
-                                            clipId = it.clipId
-                                        )
-                                    }
-                                    val config = Media3VideoExporter.ExportConfig(
-                                        resolution = activeResolution,
-                                        fps = activeFps,
-                                        speedMultiplier = speedMultiplier,
-                                        trimStartSecs = trimStartSecs,
-                                        trimEndSecs = trimEndSecs,
-                                        rotationDegrees = rotationDegrees,
-                                        scale = scale,
-                                        flipHorizontal = flipH,
-                                        flipVertical = flipV,
-                                        cropLeft = cropLeft,
-                                        cropTop = cropTop,
-                                        cropRight = cropRight,
-                                        cropBottom = cropBottom,
-                                        autoCropRatio = autoCropRatio,
-                                        defaultPosX = positionX,
-                                        defaultPosY = positionY,
-                                        canvasViewportWidth = canvasViewportWidth,
-                                        canvasViewportHeight = canvasViewportHeight,
-                                        keyframes = keyframePoints,
-                                        videoDisplayWidth = videoDisplayWidth,
-                                        videoDisplayHeight = videoDisplayHeight,
-                                        clipStartSecs = clipStartSecs,
-                                        clipSourceOffsetSecs = clipSourceOffsetSecs,
-                                        targetClipId = targetClipId,
-                                        targetLayer = targetLayer,
-                                        canvasRatio = canvasRatio,
-                                        nullCameraPanX = nullCameraPanX,
-                                        nullCameraPanY = nullCameraPanY,
-                                        nullCameraZoom = nullCameraZoom,
-                                        nullCameraRotation = nullCameraRotation,
-                                        hasNullLayer = hasNullLayer,
-                                        isCircleCrop = isCircleCrop,
-                                        circleCenterX = circleCenterX,
-                                        circleCenterY = circleCenterY,
-                                        circleSizePct = circleSizePct,
-                                        layers = layers,
-                                        trackOrder = trackOrder,
-                                        layerOrder = layerOrder,
-                                        hiddenTracks = hiddenTracks,
-                                        maskShape = maskShape,
-                                        maskSize = maskSize,
-                                        maskRotation = maskRotation,
-                                        isMaskInverted = isMaskInverted,
-                                        appliedFilter = appliedFilter,
-                                        filterIntensity = filterIntensity,
-                                        selectedEffect = selectedEffect,
-                                        formatType = exportFormatType
-                                    )
-
-                                    val result = Media3VideoExporter.exportWithMedia3(
-                                        context = context,
-                                        inputUri = targetUri,
-                                        config = config,
-                                        onProgress = { percent, log ->
-                                            exportProgressPercent = percent
-                                            renderingLogsText = log
+                                activeExportJob?.cancel()
+                                activeExportJob = coroutineScope.launch {
+                                    try {
+                                        val targetUri = videoUri ?: getExportSampleUri(context)
+                                        val keyframePoints = keyframes.map {
+                                            Media3VideoExporter.KeyframePoint(
+                                                timeSecs = it.timeSecs,
+                                                target = it.target,
+                                                posX = it.posX,
+                                                posY = it.posY,
+                                                scale = it.scale,
+                                                rotation = it.rotation,
+                                                opacity = it.opacity,
+                                                clipId = it.clipId
+                                            )
                                         }
-                                    )
+                                        val config = Media3VideoExporter.ExportConfig(
+                                            resolution = activeResolution,
+                                            fps = activeFps,
+                                            speedMultiplier = speedMultiplier,
+                                            trimStartSecs = trimStartSecs,
+                                            trimEndSecs = trimEndSecs,
+                                            rotationDegrees = rotationDegrees,
+                                            scale = scale,
+                                            flipHorizontal = flipH,
+                                            flipVertical = flipV,
+                                            cropLeft = cropLeft,
+                                            cropTop = cropTop,
+                                            cropRight = cropRight,
+                                            cropBottom = cropBottom,
+                                            autoCropRatio = autoCropRatio,
+                                            defaultPosX = positionX,
+                                            defaultPosY = positionY,
+                                            canvasViewportWidth = canvasViewportWidth,
+                                            canvasViewportHeight = canvasViewportHeight,
+                                            keyframes = keyframePoints,
+                                            videoDisplayWidth = videoDisplayWidth,
+                                            videoDisplayHeight = videoDisplayHeight,
+                                            clipStartSecs = clipStartSecs,
+                                            clipSourceOffsetSecs = clipSourceOffsetSecs,
+                                            targetClipId = targetClipId,
+                                            targetLayer = targetLayer,
+                                            canvasRatio = canvasRatio,
+                                            nullCameraPanX = nullCameraPanX,
+                                            nullCameraPanY = nullCameraPanY,
+                                            nullCameraZoom = nullCameraZoom,
+                                            nullCameraRotation = nullCameraRotation,
+                                            hasNullLayer = hasNullLayer,
+                                            isCircleCrop = isCircleCrop,
+                                            circleCenterX = circleCenterX,
+                                            circleCenterY = circleCenterY,
+                                            circleSizePct = circleSizePct,
+                                            layers = layers,
+                                            trackOrder = trackOrder,
+                                            layerOrder = layerOrder,
+                                            hiddenTracks = hiddenTracks,
+                                            maskShape = maskShape,
+                                            maskSize = maskSize,
+                                            maskRotation = maskRotation,
+                                            isMaskInverted = isMaskInverted,
+                                            appliedFilter = appliedFilter,
+                                            filterIntensity = filterIntensity,
+                                            selectedEffect = selectedEffect,
+                                            formatType = exportFormatType
+                                        )
 
-                                    exportedResult = result
-                                    isExportActiveProgress = false
-                                    isExportCompleted = true
-                                    if (result.success) {
-                                        onShareNotify("✅ Export succeeded: $activeResolution @ ${activeFps}fps saved to Movies/Glowmation!")
-                                    } else {
-                                        onShareNotify("❌ Export failed: ${result.errorMessage ?: "Encoding issue"}")
+                                        val result = Media3VideoExporter.exportWithMedia3(
+                                            context = context,
+                                            inputUri = targetUri,
+                                            config = config,
+                                            onProgress = { percent, log ->
+                                                mainHandler.post {
+                                                    exportProgressPercent = percent
+                                                    renderingLogsText = log
+                                                }
+                                            }
+                                        )
+
+                                        exportedResult = result
+                                        isExportActiveProgress = false
+                                        isExportCompleted = true
+                                        if (result.success) {
+                                            onShareNotify("✅ Export succeeded: $activeResolution @ ${activeFps}fps saved to Movies/Glowmation!")
+                                        } else {
+                                            onShareNotify("❌ Export failed: ${result.errorMessage ?: "Encoding issue"}")
+                                        }
+                                    } catch (_: CancellationException) {
+                                        isExportActiveProgress = false
+                                        exportProgressPercent = 0f
+                                    } finally {
+                                        activeExportJob = null
                                     }
                                 }
                             }
@@ -595,6 +616,8 @@ fun ExportStudioView(
 
                         OutlinedButton(
                             onClick = {
+                                activeExportJob?.cancel()
+                                activeExportJob = null
                                 isExportActiveProgress = false
                                 isExportCompleted = false
                                 exportProgressPercent = 0f
@@ -823,101 +846,113 @@ fun ExportStudioView(
                 isExportActiveProgress = true
                 isExportCompleted = false
                 exportProgressPercent = 0f
-                coroutineScope.launch {
-                    val targetUri = videoUri ?: getExportSampleUri(context)
-                    val result = if (exportFormatType == "Frame") {
-                        Media3VideoExporter.exportCurrentFrameAsPng(
-                            context = context,
-                            inputUri = targetUri,
-                            timeSecs = currentTimeSecs,
-                            onProgress = { percent, log ->
-                                exportProgressPercent = percent
-                                renderingLogsText = log
+                activeExportJob?.cancel()
+                activeExportJob = coroutineScope.launch {
+                    try {
+                        val targetUri = videoUri ?: getExportSampleUri(context)
+                        val result = if (exportFormatType == "Frame") {
+                            Media3VideoExporter.exportCurrentFrameAsPng(
+                                context = context,
+                                inputUri = targetUri,
+                                timeSecs = currentTimeSecs,
+                                onProgress = { percent, log ->
+                                    mainHandler.post {
+                                        exportProgressPercent = percent
+                                        renderingLogsText = log
+                                    }
+                                }
+                            )
+                        } else {
+                            val keyframePoints = keyframes.map {
+                                Media3VideoExporter.KeyframePoint(
+                                    timeSecs = it.timeSecs,
+                                    target = it.target,
+                                    posX = it.posX,
+                                    posY = it.posY,
+                                    scale = it.scale,
+                                    rotation = it.rotation,
+                                    opacity = it.opacity,
+                                    clipId = it.clipId
+                                )
                             }
-                        )
-                    } else {
-                        val keyframePoints = keyframes.map {
-                            Media3VideoExporter.KeyframePoint(
-                                timeSecs = it.timeSecs,
-                                target = it.target,
-                                posX = it.posX,
-                                posY = it.posY,
-                                scale = it.scale,
-                                rotation = it.rotation,
-                                opacity = it.opacity,
-                                clipId = it.clipId
+                            val config = Media3VideoExporter.ExportConfig(
+                                resolution = activeResolution,
+                                fps = activeFps,
+                                speedMultiplier = speedMultiplier,
+                                trimStartSecs = trimStartSecs,
+                                trimEndSecs = trimEndSecs,
+                                rotationDegrees = rotationDegrees,
+                                scale = scale,
+                                flipHorizontal = flipH,
+                                flipVertical = flipV,
+                                cropLeft = cropLeft,
+                                cropTop = cropTop,
+                                cropRight = cropRight,
+                                cropBottom = cropBottom,
+                                autoCropRatio = autoCropRatio,
+                                defaultPosX = positionX,
+                                defaultPosY = positionY,
+                                canvasViewportWidth = canvasViewportWidth,
+                                canvasViewportHeight = canvasViewportHeight,
+                                keyframes = keyframePoints,
+                                videoDisplayWidth = videoDisplayWidth,
+                                videoDisplayHeight = videoDisplayHeight,
+                                clipStartSecs = clipStartSecs,
+                                clipSourceOffsetSecs = clipSourceOffsetSecs,
+                                targetClipId = targetClipId,
+                                targetLayer = targetLayer,
+                                canvasRatio = canvasRatio,
+                                nullCameraPanX = nullCameraPanX,
+                                nullCameraPanY = nullCameraPanY,
+                                nullCameraZoom = nullCameraZoom,
+                                nullCameraRotation = nullCameraRotation,
+                                hasNullLayer = hasNullLayer,
+                                isCircleCrop = isCircleCrop,
+                                circleCenterX = circleCenterX,
+                                circleCenterY = circleCenterY,
+                                circleSizePct = circleSizePct,
+                                layers = layers,
+                                trackOrder = trackOrder,
+                                layerOrder = layerOrder,
+                                hiddenTracks = hiddenTracks,
+                                maskShape = maskShape,
+                                maskSize = maskSize,
+                                maskRotation = maskRotation,
+                                isMaskInverted = isMaskInverted,
+                                appliedFilter = appliedFilter,
+                                filterIntensity = filterIntensity,
+                                selectedEffect = selectedEffect,
+                                formatType = exportFormatType
+                            )
+
+                            Media3VideoExporter.exportWithMedia3(
+                                context = context,
+                                inputUri = targetUri,
+                                config = config,
+                                onProgress = { percent, log ->
+                                    mainHandler.post {
+                                        exportProgressPercent = percent
+                                        renderingLogsText = log
+                                    }
+                                }
                             )
                         }
-                        val config = Media3VideoExporter.ExportConfig(
-                            resolution = activeResolution,
-                            fps = activeFps,
-                            speedMultiplier = speedMultiplier,
-                            trimStartSecs = trimStartSecs,
-                            trimEndSecs = trimEndSecs,
-                            rotationDegrees = rotationDegrees,
-                            scale = scale,
-                            flipHorizontal = flipH,
-                            flipVertical = flipV,
-                            cropLeft = cropLeft,
-                            cropTop = cropTop,
-                            cropRight = cropRight,
-                            cropBottom = cropBottom,
-                            autoCropRatio = autoCropRatio,
-                            defaultPosX = positionX,
-                            defaultPosY = positionY,
-                            canvasViewportWidth = canvasViewportWidth,
-                            canvasViewportHeight = canvasViewportHeight,
-                            keyframes = keyframePoints,
-                            videoDisplayWidth = videoDisplayWidth,
-                            videoDisplayHeight = videoDisplayHeight,
-                            clipStartSecs = clipStartSecs,
-                            clipSourceOffsetSecs = clipSourceOffsetSecs,
-                            targetClipId = targetClipId,
-                            targetLayer = targetLayer,
-                            canvasRatio = canvasRatio,
-                            nullCameraPanX = nullCameraPanX,
-                            nullCameraPanY = nullCameraPanY,
-                            nullCameraZoom = nullCameraZoom,
-                            nullCameraRotation = nullCameraRotation,
-                            hasNullLayer = hasNullLayer,
-                            isCircleCrop = isCircleCrop,
-                            circleCenterX = circleCenterX,
-                            circleCenterY = circleCenterY,
-                            circleSizePct = circleSizePct,
-                            layers = layers,
-                            trackOrder = trackOrder,
-                            layerOrder = layerOrder,
-                            hiddenTracks = hiddenTracks,
-                            maskShape = maskShape,
-                            maskSize = maskSize,
-                            maskRotation = maskRotation,
-                            isMaskInverted = isMaskInverted,
-                            appliedFilter = appliedFilter,
-                            filterIntensity = filterIntensity,
-                            selectedEffect = selectedEffect,
-                            formatType = exportFormatType
-                        )
 
-                        Media3VideoExporter.exportWithMedia3(
-                            context = context,
-                            inputUri = targetUri,
-                            config = config,
-                            onProgress = { percent, log ->
-                                exportProgressPercent = percent
-                                renderingLogsText = log
-                            }
-                        )
-                    }
-
-                    exportedResult = result
-                    isExportActiveProgress = false
-                    isExportCompleted = true
-                    if (!result.success) {
-                        onShareNotify("❌ Export failed: ${result.errorMessage ?: "Encoding issue"}")
-                    } else if (exportFormatType == "Frame") {
-                        onShareNotify("Pristine single frame exported as PNG to Pictures/Glowmation!")
-                    } else {
-                        onShareNotify("Export succeeded: $activeResolution @ ${activeFps}fps saved to Movies/Glowmation!")
+                        exportedResult = result
+                        isExportActiveProgress = false
+                        isExportCompleted = true
+                        if (!result.success) {
+                            onShareNotify("❌ Export failed: ${result.errorMessage ?: "Encoding issue"}")
+                        } else if (exportFormatType == "Frame") {
+                            onShareNotify("Pristine single frame exported as PNG to Pictures/Glowmation!")
+                        } else {
+                            onShareNotify("Export succeeded: $activeResolution @ ${activeFps}fps saved to Movies/Glowmation!")
+                        }
+                    } catch (_: CancellationException) {
+                        isExportActiveProgress = false
+                        exportProgressPercent = 0f
+                    } finally {
+                        activeExportJob = null
                     }
                 }
             },

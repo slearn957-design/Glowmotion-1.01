@@ -162,7 +162,25 @@ fun getFileNameFromUri(context: Context, uri: Uri): String? {
 fun getMediaDurationSecs(context: Context, uri: Uri): Float? {
     val retriever = android.media.MediaMetadataRetriever()
     return try {
-        retriever.setDataSource(context, uri)
+        var opened = false
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val f = java.io.File(uri.path!!)
+            if (f.exists() && f.length() > 0L) {
+                retriever.setDataSource(f.absolutePath)
+                opened = true
+            }
+        }
+        if (!opened) {
+            try {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    retriever.setDataSource(pfd.fileDescriptor)
+                    opened = true
+                }
+            } catch (_: Exception) { }
+        }
+        if (!opened) {
+            retriever.setDataSource(context, uri)
+        }
         val time = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
         time?.toLongOrNull()?.let { (it / 1000f).coerceAtLeast(0.5f) }
     } catch (_: Exception) {
@@ -195,6 +213,8 @@ data class EditorHistoryState(
     val overlayClips: List<TimelineClip> = emptyList(),
     val textClips: List<TimelineClip> = emptyList(),
     val effectClips: List<TimelineClip> = emptyList(),
+    val adjustmentClips: List<TimelineClip> = emptyList(),
+    val globalColorAdjust: com.example.utils.ColorAdjustParams = com.example.utils.ColorAdjustParams(),
     val mainMediaName: String? = null,
     val mainMediaUri: Uri? = null,
     val mainMediaType: String = "Video",
@@ -263,10 +283,11 @@ data class EditorHistoryState(
     val chromaKeyFeather: Float = 15f,
     val chromaKeySpill: Float = 20f,
     val aiCutoutEnabled: Boolean = false,
-    val aiCutoutFeather: Float = 10f,
+    val aiCutoutFeather: Float = 0f,
     val aiCutoutObjectAdjust: Float = 50f,
     val aiCutoutTargetMode: String = "Object",
     val aiCutoutActionMode: String = "KEEP_OBJECT",
+    val aiCutoutEngine: String = "SAM_3_1",
     val aiCutoutAnchorX: Float = 0.5f,
     val aiCutoutAnchorY: Float = 0.5f,
     val aiCutoutCustomPoints: List<CutoutPromptPoint> = emptyList(),
@@ -943,6 +964,12 @@ fun EditorScreen(
                     preset.params["contrast"]?.toFloatOrNull()?.let { state.colorContrastValue = it }
                     preset.params["saturation"]?.toFloatOrNull()?.let { state.colorSaturationValue = it }
                     preset.params["sharpness"]?.toFloatOrNull()?.let { state.imageSharpnessValue = it }
+                    preset.params["adjustJson"]?.takeIf { it.isNotBlank() }?.let { raw ->
+                        val parsed = com.example.utils.ColorAdjustmentEngine.fromJson(raw)
+                        if (!parsed.isNeutral()) {
+                            state.applyColorAdjustParamsToTarget(parsed)
+                        }
+                    }
                     preset.params["speed"]?.toFloatOrNull()?.let { state.speedMultiplier = it }
                     preset.params["text"]?.takeIf { it.isNotBlank() }?.let { txt ->
                         state.textLayerContent = txt
@@ -993,13 +1020,58 @@ fun EditorScreen(
         state.audioClips,
         state.textClips,
         state.effectClips,
+        state.adjustmentClips,
+        state.globalColorAdjust,
         state.customKeyframesList,
         state.trackOrder,
         state.layerOrder,
         state.hasCustomPerLayerOrder,
         state.hiddenTracks,
         state.lockedTracks,
-        state.hasNullLayer
+        state.hasNullLayer,
+        state.selectedFilterName,
+        state.filterIntensity,
+        state.selectedEffectName,
+        state.effectIntensity,
+        state.colorBrightnessValue,
+        state.colorContrastValue,
+        state.colorSaturationValue,
+        state.imageSharpnessValue,
+        state.speedMultiplier,
+        state.isShakeEffectEnabled,
+        state.shakeIntensity,
+        state.shakeSpeed,
+        state.blurEffectAmount,
+        state.motionBlurEnabled,
+        state.positionX,
+        state.positionY,
+        state.mainMediaScale,
+        state.positionZRotation,
+        state.mainMediaOpacity,
+        state.isMainFlippedH,
+        state.isMainFlippedV,
+        state.overlayPositionX,
+        state.overlayPositionY,
+        state.overlayScale,
+        state.overlayRotation,
+        state.overlayOpacity,
+        state.overlayBlendMode,
+        state.cropLeft,
+        state.cropTop,
+        state.cropRight,
+        state.cropBottom,
+        state.isCircleCrop,
+        state.maskShape,
+        state.aiCutoutEnabled,
+        state.chromaKeyEnabled,
+        state.nullCameraPanX,
+        state.nullCameraPanY,
+        state.nullCameraZoom,
+        state.nullCameraRotation,
+        state.textLayerContent,
+        state.textFontStyle,
+        state.masterVolume,
+        state.isMasterMuted
     ) {
         if (state.hasAnyMedia || state.hasNullLayer) {
             delay(650L)
@@ -1865,28 +1937,43 @@ fun EditorScreen(
         }
     }
 
-    // Activity Result Launchers
-    val launcherMainMedia = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    // Activity Result Launchers (OpenDocument supports Drive/third-party providers & audio formats on Android 11-15)
+    val launcherMainMedia = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let { pickedUri ->
             val replaceId = state.isReplacingClipId
             state.isReplacingClipId = null
             state.isReplacingTrackType = null
 
             coroutineScope.launch {
-                val (name, localUri, realDur) = withContext(Dispatchers.IO) {
-                    val resolvedName = ProjectPersistenceManager.getDisplayName(context, pickedUri)
+                val (resolvedName, validation) = withContext(Dispatchers.IO) {
+                    val nameGuess = ProjectPersistenceManager.getDisplayName(context, pickedUri)
                         ?: getFileNameFromUri(context, pickedUri)
                         ?: "imported_video.mp4"
-                    val imported = ProjectPersistenceManager.importMediaToProjectStorage(context, state.projectId, pickedUri, resolvedName)
-                    val dur = getMediaDurationSecs(context, imported) ?: 10.0f
-                    Triple(resolvedName, imported, dur)
+                    val valRes = ProjectPersistenceManager.validateVisualMediaUri(context, pickedUri, nameGuess)
+                    nameGuess to valRes
                 }
-                if (replaceId == null && state.hasMainVideo()) {
-                    state.requestMainVideoReplacement(localUri, name, realDur)
+                if (!validation.isValid) {
+                    state.notify(validation.errorMessage ?: "Selected file cannot be opened as video or photo")
+                    return@launch
+                }
+                val (localUri, realDur) = withContext(Dispatchers.IO) {
+                    val imported = ProjectPersistenceManager.importMediaToProjectStorage(context, state.projectId, pickedUri, resolvedName)
+                    val dur = if (validation.mediaType == "Photo") 10.0f else (getMediaDurationSecs(context, imported) ?: validation.durationSecs)
+                    imported to dur
+                }
+                if (validation.mediaType == "Photo") {
+                    state.importPhotoMedia(
+                        uri = localUri,
+                        name = resolvedName,
+                        durationSecs = 10.0f,
+                        replaceClipId = replaceId
+                    )
+                } else if (replaceId == null && state.hasMainVideo()) {
+                    state.requestMainVideoReplacement(localUri, resolvedName, realDur)
                 } else {
                     state.importMainMedia(
                         uri = localUri,
-                        name = name,
+                        name = resolvedName,
                         mediaType = "Video",
                         durationSecs = realDur,
                         replaceClipId = replaceId
@@ -1896,64 +1983,80 @@ fun EditorScreen(
         }
     }
 
-    val launcherMainPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val launcherMainPhoto = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let { pickedUri ->
             val replaceId = state.isReplacingClipId
             state.isReplacingClipId = null
             state.isReplacingTrackType = null
 
             coroutineScope.launch {
-                val (name, localUri) = withContext(Dispatchers.IO) {
-                    val resolvedName = ProjectPersistenceManager.getDisplayName(context, pickedUri)
+                val (resolvedName, validation) = withContext(Dispatchers.IO) {
+                    val nameGuess = ProjectPersistenceManager.getDisplayName(context, pickedUri)
                         ?: getFileNameFromUri(context, pickedUri)
                         ?: "imported_photo.jpg"
-                    val imported = ProjectPersistenceManager.importMediaToProjectStorage(context, state.projectId, pickedUri, resolvedName)
-                    resolvedName to imported
+                    val valRes = ProjectPersistenceManager.validateVisualMediaUri(context, pickedUri, nameGuess)
+                    nameGuess to valRes
                 }
-                state.importPhotoMedia(
-                    uri = localUri,
-                    name = name,
-                    durationSecs = 10.0f,
-                    replaceClipId = replaceId
-                )
+                if (!validation.isValid) {
+                    state.notify(validation.errorMessage ?: "Selected file is not a readable image")
+                    return@launch
+                }
+                val (localUri, realDur) = withContext(Dispatchers.IO) {
+                    val imported = ProjectPersistenceManager.importMediaToProjectStorage(context, state.projectId, pickedUri, resolvedName)
+                    val dur = if (validation.mediaType == "Video") (getMediaDurationSecs(context, imported) ?: validation.durationSecs) else 10.0f
+                    imported to dur
+                }
+                if (validation.mediaType == "Video") {
+                    if (replaceId == null && state.hasMainVideo()) {
+                        state.requestMainVideoReplacement(localUri, resolvedName, realDur)
+                    } else {
+                        state.importMainMedia(
+                            uri = localUri,
+                            name = resolvedName,
+                            mediaType = "Video",
+                            durationSecs = realDur,
+                            replaceClipId = replaceId
+                        )
+                    }
+                } else {
+                    state.importPhotoMedia(
+                        uri = localUri,
+                        name = resolvedName,
+                        durationSecs = 10.0f,
+                        replaceClipId = replaceId
+                    )
+                }
             }
         }
     }
 
-    val launcherOverlayMedia = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val launcherOverlayMedia = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let { pickedUri ->
             val replaceId = state.isReplacingClipId
             state.isReplacingClipId = null
             state.isReplacingTrackType = null
 
             coroutineScope.launch {
-                val mime = withContext(Dispatchers.IO) {
-                    try { context.contentResolver.getType(pickedUri)?.lowercase() } catch (_: Exception) { null }
-                }
-                if (mime != null && !mime.startsWith("image/") && !mime.startsWith("video/")) {
-                    state.notify("Overlay track supports video or image files only")
-                    return@launch
-                }
-                var name = "overlay_media"
-                var localUri = pickedUri
-                var resolvedType = "Video"
-                var realDur = 10.0f
-                withContext(Dispatchers.IO) {
-                    val resolvedName = ProjectPersistenceManager.getDisplayName(context, pickedUri)
+                val (resolvedName, validation) = withContext(Dispatchers.IO) {
+                    val nameGuess = ProjectPersistenceManager.getDisplayName(context, pickedUri)
                         ?: getFileNameFromUri(context, pickedUri)
                         ?: "overlay_media"
+                    val valRes = ProjectPersistenceManager.validateVisualMediaUri(context, pickedUri, nameGuess)
+                    nameGuess to valRes
+                }
+                if (!validation.isValid) {
+                    state.notify(validation.errorMessage ?: "Overlay track supports video or image files only")
+                    return@launch
+                }
+                val (localUri, realDur) = withContext(Dispatchers.IO) {
                     val imported = ProjectPersistenceManager.importMediaToProjectStorage(context, state.projectId, pickedUri, resolvedName)
-                    val type = ProjectPersistenceManager.resolveVisualMediaType(context, imported, resolvedName)
-                    val dur = if (type == "Photo") 10.0f else (getMediaDurationSecs(context, imported) ?: 10.0f)
-                    name = resolvedName
-                    localUri = imported
-                    resolvedType = type
-                    realDur = dur
+                    val dur = if (validation.mediaType == "Photo") 10.0f else (getMediaDurationSecs(context, imported) ?: validation.durationSecs)
+                    imported to dur
                 }
                 state.importOverlayMedia(
                     uri = localUri,
-                    name = name,
-                    mediaType = resolvedType,
+                    name = resolvedName,
+                    mediaType = validation.mediaType,
                     durationSecs = realDur,
                     replaceClipId = replaceId
                 )
@@ -1961,7 +2064,7 @@ fun EditorScreen(
         }
     }
 
-    val launcherAudioMedia = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val launcherAudioMedia = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let { pickedUri ->
             val replaceId = state.isReplacingClipId
             state.isReplacingClipId = null
@@ -1989,6 +2092,19 @@ fun EditorScreen(
                 )
             }
         }
+    }
+
+    val launchMainVideoPicker: () -> Unit = {
+        guardPickerLaunch { launcherMainMedia.launch(arrayOf("video/*", "application/octet-stream")) }
+    }
+    val launchMainPhotoPicker: () -> Unit = {
+        guardPickerLaunch { launcherMainPhoto.launch(arrayOf("image/*", "application/octet-stream")) }
+    }
+    val launchOverlayPicker: () -> Unit = {
+        guardPickerLaunch { launcherOverlayMedia.launch(arrayOf("video/*", "image/*", "application/octet-stream")) }
+    }
+    val launchAudioPicker: () -> Unit = {
+        guardPickerLaunch { launcherAudioMedia.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) }
     }
 
     // Auto toast dismiss
@@ -2171,9 +2287,9 @@ fun EditorScreen(
                         onPerformDelete = { performDelete() },
                         onPerformUndo = { performUndo() },
                         onPerformRedo = { performRedo() },
-                        onLaunchMainMedia = { guardPickerLaunch { launcherMainMedia.launch("video/*") } },
-                        onLaunchOverlayMedia = { guardPickerLaunch { launcherOverlayMedia.launch("*/*") } },
-                        onLaunchAudioMedia = { guardPickerLaunch { launcherAudioMedia.launch("audio/*") } },
+                        onLaunchMainMedia = launchMainVideoPicker,
+                        onLaunchOverlayMedia = launchOverlayPicker,
+                        onLaunchAudioMedia = launchAudioPicker,
                         onMoveClipToTrack = { clipId, _, toTrack, newStartSecs -> moveClipToTrack(clipId, toTrack, newStartSecs) },
                         onAutoScrollTimeline = { delta ->
                             state.timelineScrollState.dispatchRawDelta(delta)
@@ -2190,9 +2306,10 @@ fun EditorScreen(
                         onPerformDelete = { performDelete() },
                         onShowAddActionSheet = { state.showAddActionSheet = true },
                         onShowCanvasRatioDialog = { state.showCanvasRatioDialog = true },
-                        onLaunchMainMedia = { guardPickerLaunch { launcherMainMedia.launch("video/*") } },
-                        onLaunchOverlayMedia = { guardPickerLaunch { launcherOverlayMedia.launch("*/*") } },
-                        onLaunchAudioMedia = { guardPickerLaunch { launcherAudioMedia.launch("audio/*") } },
+                        onLaunchMainMedia = launchMainVideoPicker,
+                        onLaunchOverlayMedia = launchOverlayPicker,
+                        onLaunchAudioMedia = launchAudioPicker,
+                        onLaunchMainPhoto = launchMainPhotoPicker,
                         mainExoPlayer = mainExoPlayer
                     )
                 }
@@ -2258,9 +2375,10 @@ fun EditorScreen(
                         onPerformDelete = { performDelete() },
                         onShowAddActionSheet = { state.showAddActionSheet = true },
                         onShowCanvasRatioDialog = { state.showCanvasRatioDialog = true },
-                        onLaunchMainMedia = { guardPickerLaunch { launcherMainMedia.launch("video/*") } },
-                        onLaunchOverlayMedia = { guardPickerLaunch { launcherOverlayMedia.launch("*/*") } },
-                        onLaunchAudioMedia = { guardPickerLaunch { launcherAudioMedia.launch("audio/*") } },
+                        onLaunchMainMedia = launchMainVideoPicker,
+                        onLaunchOverlayMedia = launchOverlayPicker,
+                        onLaunchAudioMedia = launchAudioPicker,
+                        onLaunchMainPhoto = launchMainPhotoPicker,
                         mainExoPlayer = mainExoPlayer
                     )
                 }
@@ -2298,10 +2416,10 @@ fun EditorScreen(
     if (state.showAddActionSheet) {
         AddMediaActionSheet(
             onDismiss = { state.showAddActionSheet = false },
-            onPickVideo = { guardPickerLaunch { launcherMainMedia.launch("video/*") } },
-            onPickPhoto = { guardPickerLaunch { launcherMainPhoto.launch("image/*") } },
-            onPickOverlay = { guardPickerLaunch { launcherOverlayMedia.launch("*/*") } },
-            onPickAudio = { guardPickerLaunch { launcherAudioMedia.launch("audio/*") } },
+            onPickVideo = launchMainVideoPicker,
+            onPickPhoto = launchMainPhotoPicker,
+            onPickOverlay = launchOverlayPicker,
+            onPickAudio = launchAudioPicker,
             onPickText = {
                 state.addNewTextLayer()
             },
@@ -2312,6 +2430,9 @@ fun EditorScreen(
                 state.selectedTrackType = "null_layer"
                 state.alertToastMessage = "3D Camera / Null Layer active"
                 state.showToastNotification = true
+            },
+            onPickAdjustmentLayer = {
+                state.addAdjustmentLayerClip()
             }
         )
     }
@@ -2482,6 +2603,8 @@ fun EditorScreen(
             state.audioClips.isNotEmpty() ||
             state.textClips.isNotEmpty() ||
             state.effectClips.isNotEmpty() ||
+            state.adjustmentClips.isNotEmpty() ||
+            !state.globalColorAdjust.isNeutral() ||
             state.trimStartSecs > 0f ||
             state.trimEndSecs > 0f ||
             state.speedMultiplier != 1.0f ||
@@ -2489,6 +2612,7 @@ fun EditorScreen(
             state.positionY != 0f ||
             state.positionZRotation != 0f ||
             state.mainMediaScale != 1.0f ||
+            state.mainMediaOpacity != 1.0f ||
             state.cropLeft > 0f ||
             state.cropRight < 100f ||
             state.cropTop > 0f ||
@@ -2504,16 +2628,35 @@ fun EditorScreen(
             state.isOverlayFlippedH ||
             state.isOverlayFlippedV ||
             state.chromaKeyEnabled ||
+            state.aiCutoutEnabled ||
             state.maskShape != "None" ||
             state.selectedFilterName != "None" ||
             state.selectedEffectName != "None" ||
+            state.colorBrightnessValue != 50f ||
+            state.colorContrastValue != 50f ||
+            state.colorSaturationValue != 60f ||
+            state.imageSharpnessValue != 0f ||
+            state.hasNullLayer ||
             state.isShakeEffectEnabled ||
             state.blurEffectAmount > 0f ||
+            state.motionBlurEnabled ||
+            state.isMasterMuted ||
+            state.masterVolume != 1.0f ||
+            state.currentRatio != initialRatio ||
             state.mainClips.any {
-                it.cropLeft > 0f || it.cropTop > 0f || it.cropRight < 100f || it.cropBottom < 100f || it.isCircleCrop
+                it.cropLeft > 0f || it.cropTop > 0f || it.cropRight < 100f || it.cropBottom < 100f || it.isCircleCrop ||
+                    it.aiCutoutEnabled || it.chromaKeyEnabled || it.speedMultiplier != 1.0f ||
+                    it.appliedFilter != "None" || it.effectName != "None" || it.maskShape != "None" ||
+                    it.posX != 0f || it.posY != 0f || it.scale != 1.0f || it.rotation != 0f || it.opacity != 1.0f ||
+                    it.colorBrightness != 0f || it.imageSharpness != 0f || !it.colorAdjust.isNeutral() || it.isMuted || it.volume != 1.0f ||
+                    it.isShakeEffectEnabled || it.blurEffectAmount > 0f || it.isFlippedH || it.isFlippedV
             } ||
             state.overlayClips.any {
-                it.cropLeft > 0f || it.cropTop > 0f || it.cropRight < 100f || it.cropBottom < 100f || it.isCircleCrop
+                it.cropLeft > 0f || it.cropTop > 0f || it.cropRight < 100f || it.cropBottom < 100f || it.isCircleCrop ||
+                    it.aiCutoutEnabled || it.chromaKeyEnabled || it.speedMultiplier != 1.0f ||
+                    it.appliedFilter != "None" || it.effectName != "None" || it.maskShape != "None" ||
+                    it.posX != 0f || it.posY != 0f || it.scale != 1.0f || it.rotation != 0f || it.opacity != 1.0f ||
+                    !it.colorAdjust.isNeutral() || it.isMuted || it.volume != 1.0f || it.isFlippedH || it.isFlippedV
             } ||
             state.customKeyframesList.isNotEmpty()
 
@@ -2601,10 +2744,12 @@ fun EditorScreen(
                         aiCutoutObjectAdjust = mc.aiCutoutObjectAdjust,
                         aiCutoutTargetMode = mc.aiCutoutTargetMode,
                         aiCutoutActionMode = mc.aiCutoutActionMode,
+                        aiCutoutEngine = mc.aiCutoutEngine,
                         aiCutoutAnchorX = mc.aiCutoutAnchorX,
                         aiCutoutAnchorY = mc.aiCutoutAnchorY,
                         aiCutoutCustomPoints = mc.aiCutoutCustomPoints,
-                        hidden = mc.isHidden || state.hiddenTracks.contains("main")
+                        hidden = mc.isHidden || state.hiddenTracks.contains("main"),
+                        colorAdjust = if (mc.id == "main_legacy" && !state.globalColorAdjust.isNeutral()) state.globalColorAdjust else mc.colorAdjust
                     )
                 )
             }
@@ -2686,10 +2831,26 @@ fun EditorScreen(
                         aiCutoutObjectAdjust = oc.aiCutoutObjectAdjust,
                         aiCutoutTargetMode = oc.aiCutoutTargetMode,
                         aiCutoutActionMode = oc.aiCutoutActionMode,
+                        aiCutoutEngine = oc.aiCutoutEngine,
                         aiCutoutAnchorX = oc.aiCutoutAnchorX,
                         aiCutoutAnchorY = oc.aiCutoutAnchorY,
                         aiCutoutCustomPoints = oc.aiCutoutCustomPoints,
-                        hidden = oc.isHidden || state.hiddenTracks.contains("overlay")
+                        hidden = oc.isHidden || state.hiddenTracks.contains("overlay"),
+                        colorAdjust = oc.colorAdjust
+                    )
+                )
+            }
+
+            state.adjustmentClips.filter { !it.isHidden && !state.hiddenTracks.contains("adjustment") }.forEach { ac ->
+                add(
+                    com.example.utils.Media3VideoExporter.LayerExportSpec(
+                        trackType = "adjustment",
+                        clipId = ac.id,
+                        mediaType = "Adjustment",
+                        startSecs = ac.startSecs,
+                        durationSecs = ac.durationSecs,
+                        hidden = ac.isHidden || state.hiddenTracks.contains("adjustment"),
+                        colorAdjust = ac.colorAdjust
                     )
                 )
             }

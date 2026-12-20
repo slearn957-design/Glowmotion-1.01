@@ -32,66 +32,120 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 
+private fun normalizePresetKey(rawKey: String): String {
+    return when (rawKey.trim().lowercase()) {
+        "title", "presetname", "preset_name" -> "name"
+        "aspect", "aspectratio", "aspect_ratio" -> "ratio"
+        "speedmultiplier", "speed_multiplier", "playbackspeed", "playback_speed" -> "speed"
+        "colorfilter", "color_filter", "lut" -> "filter"
+        "fx", "effectname", "effect_name" -> "effect"
+        "caption", "subtitle", "label" -> "text"
+        "colorbrightness", "color_brightness" -> "brightness"
+        "colorcontrast", "color_contrast" -> "contrast"
+        "colorsaturation", "color_saturation" -> "saturation"
+        "imagesharpness", "image_sharpness" -> "sharpness"
+        else -> rawKey.trim().lowercase()
+    }
+}
+
 /**
- * Parses Glowmation XML, JSON, or key=value preset snippets into a SavedEffectPreset.
+ * Parses Glowmation XML, Alight Motion XML, JSON, or key=value preset snippets into a SavedEffectPreset.
  * Returns null if the snippet is empty or contains no recognized preset parameters.
  */
 fun parseTemplatePresetCode(rawCode: String): SavedEffectPreset? {
-    val trimmed = rawCode.trim()
-    if (trimmed.isEmpty()) return null
+    val cleanedInput = rawCode
+        .removePrefix("\uFEFF")
+        .replace(Regex("<!--.*?-->", setOf(RegexOption.DOT_MATCHES_ALL)), " ")
+        .replace(Regex("<\\?.*?\\?>", setOf(RegexOption.DOT_MATCHES_ALL)), " ")
+        .trim()
+    if (cleanedInput.isEmpty()) return null
 
     val params = mutableMapOf<String, String>()
     var presetName = "Custom XML Preset"
 
-    // 1. JSON format
-    if (trimmed.startsWith("{")) {
+    fun recordParam(rawKey: String, rawValue: String) {
+        val v = rawValue.trim()
+        if (v.isBlank()) return
+        val k = normalizePresetKey(rawKey)
+        if (k == "name") {
+            presetName = v
+        } else if (k.isNotBlank()) {
+            params[k] = v
+        }
+    }
+
+    // 1. JSON format (flat or nested {"name":..., "params": {...}})
+    if (cleanedInput.startsWith("{")) {
         try {
-            val obj = JSONObject(trimmed)
-            presetName = obj.optString("name", presetName).ifBlank { presetName }
-            listOf("filter", "effect", "brightness", "contrast", "saturation", "sharpness", "speed", "text", "ratio")
-                .forEach { key ->
-                    if (obj.has(key)) {
-                        val v = obj.optString(key, "")
-                        if (v.isNotBlank()) params[key] = v
+            val obj = JSONObject(cleanedInput)
+            val keysIter = obj.keys()
+            while (keysIter.hasNext()) {
+                val key = keysIter.next()
+                val nested = obj.optJSONObject(key)
+                if (nested != null) {
+                    val nestedIter = nested.keys()
+                    while (nestedIter.hasNext()) {
+                        val nk = nestedIter.next()
+                        recordParam(nk, nested.optString(nk, ""))
                     }
+                } else {
+                    recordParam(key, obj.optString(key, ""))
                 }
+            }
         } catch (_: Exception) {
             return null
         }
-    } else if (trimmed.contains("<") && trimmed.contains(">")) {
-        // 2. XML attribute / tag parser (e.g. <preset name="..." filter="Vapor" effect="Cold Blue" speed="1.2" />)
-        val attrRegex = Regex("""(\w+)\s*=\s*["']([^"']+)["']""")
-        attrRegex.findAll(trimmed).forEach { match ->
-            val k = match.groupValues[1].lowercase()
+    } else if (cleanedInput.contains("<") && cleanedInput.contains(">")) {
+        // 2. XML attribute / tag parser (Glowmation <preset .../>, <property name="k" value="v"/>, Alight Motion <scene>/<effect>)
+        val propRegex1 = Regex("""<(?:property|param)\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*\bvalue\s*=\s*["']([^"']+)["'][^>]*/?>""", RegexOption.IGNORE_CASE)
+        val propRegex2 = Regex("""<(?:property|param)\b[^>]*\bvalue\s*=\s*["']([^"']+)["'][^>]*\bname\s*=\s*["']([^"']+)["'][^>]*/?>""", RegexOption.IGNORE_CASE)
+        propRegex1.findAll(cleanedInput).forEach { match ->
+            recordParam(match.groupValues[1], match.groupValues[2])
+        }
+        propRegex2.findAll(cleanedInput).forEach { match ->
+            recordParam(match.groupValues[2], match.groupValues[1])
+        }
+        val withoutPropTags = propRegex2.replace(propRegex1.replace(cleanedInput, " "), " ")
+
+        val attrRegex = Regex("""([\w:-]+)\s*=\s*["']([^"']+)["']""")
+        attrRegex.findAll(withoutPropTags).forEach { match ->
+            val rawK = match.groupValues[1].substringAfterLast(':').lowercase()
             val v = match.groupValues[2].trim()
-            if (k == "name" && v.isNotBlank()) {
-                presetName = v
-            } else if (v.isNotBlank()) {
-                params[k] = v
+            if (rawK == "id" && v.contains("alightcreative", ignoreCase = true) && !params.containsKey("effect")) {
+                val effectShort = v.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+                if (effectShort.isNotBlank()) params["effect"] = effectShort
+            } else {
+                recordParam(rawK, v)
             }
         }
-        val tagRegex = Regex("""<(\w+)>([^<]+)</\1>""")
-        tagRegex.findAll(trimmed).forEach { match ->
-            val k = match.groupValues[1].lowercase()
+        val tagRegex = Regex("""<([\w:-]+)>([^<]+)</\1>""")
+        tagRegex.findAll(withoutPropTags).forEach { match ->
+            val rawK = match.groupValues[1].substringAfterLast(':')
             val v = match.groupValues[2].trim()
-            if (k == "name" && v.isNotBlank()) {
-                presetName = v
-            } else if (v.isNotBlank()) {
-                params[k] = v
+            recordParam(rawK, v)
+        }
+        // Derive ratio from XML width/height when ratio attribute wasn't explicit
+        if (!params.containsKey("ratio")) {
+            val w = params["width"]?.toIntOrNull()
+            val h = params["height"]?.toIntOrNull()
+            if (w != null && h != null && w > 0 && h > 0) {
+                params["ratio"] = when {
+                    w * 16 == h * 9 -> "9:16"
+                    w * 9 == h * 16 -> "16:9"
+                    w == h -> "1:1"
+                    w * 3 == h * 4 -> "4:3"
+                    else -> "Custom_${w}_${h}"
+                }
             }
         }
     } else {
         // 3. Key=value / key:value lines
-        trimmed.lines().forEach { line ->
+        cleanedInput.lines().forEach { line ->
             val sepIdx = line.indexOf('=').takeIf { it > 0 } ?: line.indexOf(':').takeIf { it > 0 } ?: -1
             if (sepIdx > 0) {
-                val k = line.substring(0, sepIdx).trim().lowercase()
+                val k = line.substring(0, sepIdx).trim()
                 val v = line.substring(sepIdx + 1).trim()
-                if (k == "name" && v.isNotBlank()) {
-                    presetName = v
-                } else if (v.isNotBlank()) {
-                    params[k] = v
-                }
+                recordParam(k, v)
             }
         }
     }
@@ -128,14 +182,21 @@ fun CreatorStudioScreen(
         if (uri != null) {
             scope.launch {
                 val content = withContext(Dispatchers.IO) {
-                    try {
+                    val raw = try {
                         context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     } catch (_: Exception) {
                         null
+                    } ?: try {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.createInputStream()?.bufferedReader()?.use { it.readText() }
+                    } catch (_: Exception) {
+                        null
+                    } ?: uri.path?.let { p ->
+                        try { java.io.File(p).takeIf { it.exists() }?.readText() } catch (_: Exception) { null }
                     }
+                    raw?.removePrefix("\uFEFF")
                 }
                 if (!content.isNullOrBlank()) {
-                    code = content.take(12_000)
+                    code = content.take(512_000)
                     isErrorMessage = false
                     statusMessage = "Loaded preset file (${code.length} chars). Tap Apply to load into Editor."
                 } else {
@@ -239,7 +300,7 @@ fun CreatorStudioScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Button(
                         onClick = {
-                            xmlFilePicker.launch(arrayOf("text/*", "application/xml", "application/json", "*/*"))
+                            xmlFilePicker.launch(arrayOf("text/*", "application/xml", "text/xml", "application/json", "application/octet-stream", "*/*"))
                         },
                         contentPadding = PaddingValues(vertical = 0.dp),
                         modifier = Modifier.weight(1f).height(38.dp),

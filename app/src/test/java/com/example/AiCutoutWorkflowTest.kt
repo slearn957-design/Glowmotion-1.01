@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -24,14 +26,19 @@ import com.example.ui.screens.CutoutPromptPoint
 import com.example.ui.screens.CutoutSettingsView
 import com.example.ui.screens.EditorCanvasView
 import com.example.ui.screens.EditorTimelineSequencer
+import com.example.ui.screens.FullscreenPreviewOverlay
+import com.example.ui.screens.LayerZoomHandle
 import com.example.ui.screens.TimelineClip
 import com.example.ui.screens.VideoEditorState
+import com.example.ui.screens.classifyLayerZoomHitTarget
+import com.example.ui.screens.computeLayerZoomScale
 import com.example.ui.screens.mapCutoutCanvasPointToNormalized
 import com.example.ui.screens.mapCutoutNormalizedToCanvas
 import com.example.ui.theme.MyApplicationTheme
 import com.example.utils.AndroidOrtSam2Backend
 import com.example.utils.ChromaKeyFrameBaker
 import com.example.utils.CutoutFrameBaker
+import com.example.utils.CutoutSegmentationHelper
 import com.example.utils.Media3VideoExporter
 import com.example.utils.MediaPipeCutoutEngine
 import com.example.utils.OnDeviceObjectProposalHelper
@@ -93,6 +100,8 @@ class AiCutoutWorkflowTest {
         MediaPipeCutoutEngine.resetSessionCountersForTest()
         Sam2OnnxEngine.testBackendFactory = null
         OnDeviceObjectProposalHelper.testSessionFactory = null
+        CutoutFrameBaker.batchSizeOverrideForTest = null
+        CutoutFrameBaker.forceKeyframeTrackingForTest = false
         Sam2ModelManager.testArtifactsOverride = null
         Sam2ModelManager.customTransport = null
         CutoutFrameBaker.clearAllCache(ctx)
@@ -102,11 +111,11 @@ class AiCutoutWorkflowTest {
     }
 
     /**
-     * Stateful test implementation of the 5-graph SAM 2.1 backend that exercises real spatial/color
+     * Stateful test implementation of the 5-graph SAM 3.1 backend that exercises real spatial/color
      * logit masks, 7-slot memory updates, memory attention conditioning, temporal pointer offsets,
      * multi-object tracking, and occlusion detection without requiring Android JNI `.so` libraries.
      */
-    private class SyntheticSam2Backend(
+    private open class SyntheticSam2Backend(
         override val imageSize: Int = 96,
         override val memoryFrames: Int = 7
     ) : Sam2Backend {
@@ -122,7 +131,7 @@ class AiCutoutWorkflowTest {
             FloatArray(64) { c -> ((r + 1) * 0.01f + c * 0.0001f) }
         }
 
-        override fun encodeImage(bitmap: Bitmap): Sam2VisionFeatures {
+        open override fun encodeImage(bitmap: Bitmap): Sam2VisionFeatures {
             if (injectUnsupportedOpInGraph == "vision_encoder") {
                 throw UnsupportedOnnxOperatorException("vision_encoder", "Unsupported operator: MockVisionOp")
             }
@@ -402,10 +411,28 @@ class AiCutoutWorkflowTest {
             anchorY: Float,
             previousPersonCentroids: Map<Int, Pair<Float, Float>>
         ): Pair<List<Sam2PromptGroup>, Map<Int, Pair<Float, Float>>> {
-            val boxes = if (personBoxesPerCall.isNotEmpty()) {
+            val rawBoxes = if (personBoxesPerCall.isNotEmpty()) {
                 personBoxesPerCall[min(bodyCallIdx++, personBoxesPerCall.size - 1)]
             } else {
                 listOf(Sam2BoxPrompt(1, 0.30f, 0.15f, 0.70f, 0.85f))
+            }
+            val userMovedAim = hypot(anchorX - 0.5f, anchorY - 0.5f) > 0.04f
+            val boxes = if (userMovedAim && rawBoxes.size > 1) {
+                val containing = rawBoxes.filter { b ->
+                    anchorX in (b.minX - 0.04f)..(b.maxX + 0.04f) &&
+                        anchorY in (b.minY - 0.04f)..(b.maxY + 0.04f)
+                }
+                if (containing.isNotEmpty()) {
+                    listOf(containing.minBy { b ->
+                        val cx = (b.minX + b.maxX) * 0.5f
+                        val cy = (b.minY + b.maxY) * 0.5f
+                        hypot(cx - anchorX, cy - anchorY)
+                    })
+                } else {
+                    rawBoxes
+                }
+            } else {
+                rawBoxes
             }
             val usedIds = mutableSetOf<Int>()
             var nextId = (previousPersonCentroids.keys.maxOrNull() ?: 0) + 1
@@ -669,7 +696,7 @@ class AiCutoutWorkflowTest {
         } catch (e: Sam2ModelNotReadyException) {
             threwMissing = true
         }
-        assertTrue("Missing SAM 2.1 models must throw Sam2ModelNotReadyException", threwMissing)
+        assertTrue("Missing SAM 3.1 models must throw Sam2ModelNotReadyException", threwMissing)
 
         // 2) Unsupported ONNX op inside memory_attention -> CutoutFrameBaker must abort & report exact graph + op
         val videoFile = createDummyVideoFile(ctx, "unsupported_op_vid.mp4")
@@ -2100,7 +2127,7 @@ class AiCutoutWorkflowTest {
 
     @Test
     fun `efficienttam ti 512 manifest contains all 5 onnx graphs and binary npy parser decodes float32 tensors`() {
-        assertEquals("efficienttam_ti_512_fp32_v8", Sam2ModelManager.MANIFEST_VERSION)
+        assertEquals("efficienttam_ti_512_fp32_v9", Sam2ModelManager.MANIFEST_VERSION)
         val ids = Sam2ModelManager.REQUIRED_ARTIFACTS.map { it.id }.toSet()
         assertTrue(ids.containsAll(setOf(
             "vision_encoder",
@@ -2110,9 +2137,9 @@ class AiCutoutWorkflowTest {
             "memory_attention",
             "maskmem_tpos_enc",
             "no_obj_ptr",
-            "efficientdet_lite0",
-            "selfie_multiclass"
+            "efficientdet_lite0"
         )))
+        assertFalse("selfie_multiclass must be removed from bundled manifest", ids.contains("selfie_multiclass"))
         val visionSpec = Sam2ModelManager.REQUIRED_ARTIFACTS.first { it.id == "vision_encoder" }
         assertTrue(visionSpec.downloadUrl.contains("efficienttam-ti-512"))
         assertTrue(visionSpec.expectedBytes in 20_000_000L..30_000_000L)
@@ -2455,5 +2482,1949 @@ class AiCutoutWorkflowTest {
         assertTrue("Zero HTTP Downloading states may occur when bundled offline", observedStates.none { it is Sam2ModelManager.InstallState.Downloading })
         assertTrue("Offline extraction progress must be emitted", observedStates.any { it is Sam2ModelManager.InstallState.Extracting })
         assertEquals(27_183_097L, Sam2ModelManager.artifactFile(ctx, "memory_attention").length())
+    }
+
+    @Test
+    fun `sam 3_1 unified routing handles body object and custom modes without mediapipe cutout`() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val samBackend = SyntheticSam2Backend()
+        val proposalSession = SyntheticProposalSession()
+
+        Sam2OnnxEngine.testBackendFactory = { samBackend }
+        OnDeviceObjectProposalHelper.testSessionFactory = { proposalSession }
+
+        val frameBmp = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888).apply {
+            val c = Canvas(this)
+            c.drawColor(Color.rgb(18, 22, 32))
+            c.drawRect(36f, 18f, 84f, 108f, Paint().apply { color = Color.rgb(225, 165, 130) })
+        }
+
+        // 1. BODY MODE -> unified SAM 3.1 engine
+        val bodyMask = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = frameBmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+            anchorX = 0.5f,
+            anchorY = 0.5f,
+            featherRadius = 0f,
+            objectAdjust = 50f
+        )
+        assertFalse("Body mode must run via SAM 3.1 (usedMediaPipeModel=false)", bodyMask.usedMediaPipeModel)
+        assertTrue("Body mode must detect person coverage (${bodyMask.coverageFraction})", bodyMask.coverageFraction > 0.15f)
+        assertTrue("Body mode must invoke SAM 3.1 encoder", samBackend.encodeImageCalls >= 1)
+        assertTrue("Body mode must invoke SAM 3.1 decoder", samBackend.decodeMaskCalls >= 1)
+
+        // Slider tweak on same preview frame reuses raw mask without re-running SAM encoder
+        val encCallsAfterBody = samBackend.encodeImageCalls
+        val bodyMaskTweaked = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = frameBmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+            anchorX = 0.5f,
+            anchorY = 0.5f,
+            featherRadius = 6f,
+            objectAdjust = 72f
+        )
+        assertFalse("Tweaked Body preview must remain SAM 3.1", bodyMaskTweaked.usedMediaPipeModel)
+        assertEquals("Preview raw mask cache should avoid redundant SAM encoding on slider drag", encCallsAfterBody, samBackend.encodeImageCalls)
+
+        // 2. BODY VIDEO BAKE -> runs unified SAM 3.1 batch video baker
+        val bodyVideo = createDummyVideoFile(ctx, "unified_sam3_body.mp4")
+        registerSyntheticCutoutVideo(bodyVideo, width = 120, height = 120, fps = 30, frameCount = 4) { idx ->
+            Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(16, 20, 28))
+                val dx = idx * 4f
+                c.drawRect(34f + dx, 16f, 78f + dx, 108f, Paint().apply { color = Color.rgb(220, 175, 145) })
+            }
+        }
+        val samEncodeBeforeBake = samBackend.encodeImageCalls
+        val bakeBodyRes = CutoutFrameBaker.bakeVideoCutoutFrames(
+            context = ctx,
+            clipId = "clip_unified_body",
+            uri = Uri.fromFile(bodyVideo),
+            sourceOffsetSecs = 0f,
+            clipDurationSecs = 4f / 30f,
+            speedMultiplier = 1f,
+            targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+            actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+            anchorX = 0.5f,
+            anchorY = 0.5f,
+            feather = 0f,
+            signature = "sig_unified_body",
+            isSessionValid = { true },
+            onProgress = { _, _, _ -> }
+        )
+        assertTrue("Body video bake must succeed via SAM 3.1", bakeBodyRes.success)
+        assertEquals(4, bakeBodyRes.bakedFrames)
+        assertTrue("Body video bake must invoke SAM 3.1 encoder", samBackend.encodeImageCalls > samEncodeBeforeBake)
+
+        // 3. OBJECT MODE -> SAM 3.1
+        val samEncodeBeforeObject = samBackend.encodeImageCalls
+        val objectMask = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = frameBmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+            anchorX = 0.5f,
+            anchorY = 0.5f,
+            featherRadius = 0f,
+            objectAdjust = 50f
+        )
+        assertFalse("Object mode must use SAM 3.1 (usedMediaPipeModel=false)", objectMask.usedMediaPipeModel)
+        assertTrue("Object mode must invoke SAM 3.1 encoder", samBackend.encodeImageCalls >= samEncodeBeforeObject)
+        assertTrue("Object mode must invoke SAM 3.1 decoder", samBackend.decodeMaskCalls >= 2)
+
+        // 4. CUSTOM MODE -> SAM 3.1
+        val samDecodeBeforeCustom = samBackend.decodeMaskCalls
+        val customMask = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = frameBmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+            anchorX = 0.5f,
+            anchorY = 0.5f,
+            featherRadius = 0f,
+            objectAdjust = 50f,
+            customPoints = listOf(CutoutPromptPoint(objectId = 1, normX = 0.5f, normY = 0.5f, isPositive = true))
+        )
+        assertFalse("Custom mode must use SAM 3.1 (usedMediaPipeModel=false)", customMask.usedMediaPipeModel)
+        assertTrue("Custom mode must invoke SAM 3.1 decoder", samBackend.decodeMaskCalls > samDecodeBeforeCustom)
+        assertTrue("Live preview session must stay bounded <= 1", MediaPipeCutoutEngine.liveSessionCount <= 1)
+
+        MediaPipeCutoutEngine.clearPreviewCaches()
+        assertEquals("Session counter must cleanly drop to 0 after invalidation", 0, MediaPipeCutoutEngine.liveSessionCount)
+    }
+
+    @Test
+    fun `sam 3_1 body mode isolates aimed person in multi person frame and keeps all people when centered`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val samBackend = SyntheticSam2Backend()
+        val twoPersonProposal = SyntheticProposalSession(
+            personBoxesPerCall = listOf(
+                listOf(
+                    Sam2BoxPrompt(1, 0.10f, 0.14f, 0.40f, 0.86f),
+                    Sam2BoxPrompt(2, 0.60f, 0.14f, 0.90f, 0.86f)
+                )
+            )
+        )
+        Sam2OnnxEngine.testBackendFactory = { samBackend }
+        OnDeviceObjectProposalHelper.testSessionFactory = { twoPersonProposal }
+
+        val twoPeopleBmp = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888).apply {
+            val c = Canvas(this)
+            c.drawColor(Color.rgb(16, 18, 26))
+            // Left person (center x = 0.25)
+            c.drawRect(14f, 18f, 46f, 102f, Paint().apply { color = Color.rgb(230, 170, 130) })
+            // Right person (center x = 0.75)
+            c.drawRect(74f, 18f, 106f, 102f, Paint().apply { color = Color.rgb(210, 180, 235) })
+        }
+
+        // Centered default aim (0.5, 0.5) -> keeps BOTH people via SAM 3.1 multi-object prompts
+        val allRes = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = twoPeopleBmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+            anchorX = 0.5f,
+            anchorY = 0.5f,
+            featherRadius = 0f,
+            objectAdjust = 50f
+        )
+        val allOut = MediaPipeCutoutEngine.applyMaskToBitmap(twoPeopleBmp, allRes, MediaPipeCutoutEngine.ACTION_KEEP_OBJECT)
+        val leftAllAlpha = Color.alpha(allOut.getPixel((allOut.width * 0.25f).toInt(), allOut.height / 2))
+        val rightAllAlpha = Color.alpha(allOut.getPixel((allOut.width * 0.75f).toInt(), allOut.height / 2))
+        assertTrue("Centered Body mode must keep left person ($leftAllAlpha)", leftAllAlpha >= 200)
+        assertTrue("Centered Body mode must keep right person ($rightAllAlpha)", rightAllAlpha >= 200)
+
+        // Aimed at left person (0.25, 0.5) -> isolates left person only
+        val leftRes = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = twoPeopleBmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+            anchorX = 0.25f,
+            anchorY = 0.5f,
+            featherRadius = 0f,
+            objectAdjust = 50f
+        )
+        val leftOut = MediaPipeCutoutEngine.applyMaskToBitmap(twoPeopleBmp, leftRes, MediaPipeCutoutEngine.ACTION_KEEP_OBJECT)
+        val leftFocusedAlpha = Color.alpha(leftOut.getPixel((leftOut.width * 0.25f).toInt(), leftOut.height / 2))
+        val rightExcludedAlpha = Color.alpha(leftOut.getPixel((leftOut.width * 0.75f).toInt(), leftOut.height / 2))
+        assertTrue("Aimed left person must stay opaque ($leftFocusedAlpha)", leftFocusedAlpha >= 200)
+        assertTrue("Unselected right person must be excluded ($rightExcludedAlpha)", rightExcludedAlpha <= 25)
+
+        // Aimed at right person (0.75, 0.5) -> isolates right person only
+        val rightRes = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = twoPeopleBmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+            anchorX = 0.75f,
+            anchorY = 0.5f,
+            featherRadius = 0f,
+            objectAdjust = 50f
+        )
+        val rightOut = MediaPipeCutoutEngine.applyMaskToBitmap(twoPeopleBmp, rightRes, MediaPipeCutoutEngine.ACTION_KEEP_OBJECT)
+        val leftExcludedAlpha = Color.alpha(rightOut.getPixel((rightOut.width * 0.25f).toInt(), rightOut.height / 2))
+        val rightFocusedAlpha = Color.alpha(rightOut.getPixel((rightOut.width * 0.75f).toInt(), rightOut.height / 2))
+        assertTrue("Unselected left person must be excluded ($leftExcludedAlpha)", leftExcludedAlpha <= 25)
+        assertTrue("Aimed right person must stay opaque ($rightFocusedAlpha)", rightFocusedAlpha >= 200)
+    }
+
+    @Test
+    fun `split and nested trim on baked cutout video flatten to 1-hop slice link and clamp frame lookups cleanly`() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        try {
+            installSyntheticSam2Hooks()
+            val videoFile = createDummyVideoFile(ctx, "split_cutout_video.mp4")
+            // 10 frames at 10 fps (1.0s), shifting X monotonically across frames 0..9
+            registerSyntheticCutoutVideo(videoFile, width = 140, height = 140, fps = 10, frameCount = 10) { idx ->
+                val shift = -0.15f + (idx / 9f) * 0.33f
+                createSubjectFrame(140, 140, offsetXRatio = shift)
+            }
+            val uri = Uri.fromFile(videoFile)
+
+            val state = VideoEditorState(coroutineScope = scope, context = ctx)
+            val clip = state.importMainMedia(uri, "SplitCutoutVid", "Video", 1.0f)
+            state.selectClip("main", clip.id)
+
+            // Apply AI Cutout bake to the full 1.0s clip
+            state.selectCutoutTargetMode("Object")
+            state.selectCutoutActionMode("KEEP_OBJECT")
+            state.setActiveLayerAiCutoutFeather(0f)
+            state.applyCutoutAndBake()
+            awaitCutoutBakeIdle(state)
+
+            val bakedClip = state.mainClips.first()
+            assertTrue("Original clip must have aiCutoutEnabled=true", bakedClip.aiCutoutEnabled)
+            val rootSig = state.getCutoutSignatureForClip(bakedClip, isSelected = false)
+            assertTrue("Root manifest must exist", CutoutFrameBaker.hasBakedManifest(ctx, bakedClip.id, rootSig))
+            assertEquals(10f, CutoutFrameBaker.resolveBakedFps(ctx, bakedClip.id, rootSig, 30f), 0.1f)
+
+            // Split at t = 0.4s -> part1 (0.0..0.4s, 4 frames) & part2 (0.4..1.0s, 6 frames)
+            state.currentTimeSecs = 0.4f
+            state.performSplit()
+            assertEquals(2, state.mainClips.size)
+            val part1 = state.mainClips[0]
+            val part2 = state.mainClips[1]
+            assertTrue(part1.aiCutoutEnabled)
+            assertTrue(part2.aiCutoutEnabled)
+
+            val sig1 = state.getCutoutSignatureForClip(part1, isSelected = false)
+            val sig2 = state.getCutoutSignatureForClip(part2, isSelected = false)
+            assertTrue("Split part 1 must have baked manifest", CutoutFrameBaker.hasBakedManifest(ctx, part1.id, sig1))
+            assertTrue("Split part 2 must have baked manifest", CutoutFrameBaker.hasBakedManifest(ctx, part2.id, sig2))
+            assertEquals(10f, CutoutFrameBaker.resolveBakedFps(ctx, part2.id, sig2, 30f), 0.1f)
+
+            // Verify part2 at localSourceTime=0.9s resolves frame 9 (subject moved right to ~0.665), NOT frame 0 (subject at left)
+            val part2EndFrame = CutoutFrameBaker.loadBakedFrame(
+                context = ctx,
+                clipId = part2.id,
+                signature = sig2,
+                localSourceTimeSecs = 0.9f,
+                sourceOffsetSecs = part2.sourceOffsetSecs,
+                fps = 30f
+            )
+            assertNotNull("Part 2 end frame must load from inherited slice", part2EndFrame)
+            val farRightAlpha = Color.alpha(part2EndFrame!!.getPixel((part2EndFrame.width * 0.66f).toInt(), part2EndFrame.height / 2))
+            val farLeftAlpha = Color.alpha(part2EndFrame.getPixel((part2EndFrame.width * 0.15f).toInt(), part2EndFrame.height / 2))
+            assertTrue("Part 2 frame 9 must show right-shifted cutout subject ($farRightAlpha)", farRightAlpha >= 200)
+            assertTrue("Part 2 frame 9 must be transparent at old left spot ($farLeftAlpha)", farLeftAlpha <= 30)
+
+            // Verify clamping: querying out-of-range time on part1 (e.g. 5.0s past 0.4s) clamps to frame 3 (part1's end), NOT frame 9
+            val part1Clamped = CutoutFrameBaker.loadBakedFrame(
+                context = ctx,
+                clipId = part1.id,
+                signature = sig1,
+                localSourceTimeSecs = 5.0f,
+                sourceOffsetSecs = part1.sourceOffsetSecs,
+                fps = 30f
+            )
+            assertNotNull(part1Clamped)
+            val clampedRightAlpha = Color.alpha(part1Clamped!!.getPixel((part1Clamped.width * 0.75f).toInt(), part1Clamped.height / 2))
+            assertTrue("Clamped part1 frame must NOT spill into part2's far-right subject ($clampedRightAlpha)", clampedRightAlpha <= 30)
+
+            // Nested split of part2 at t = 0.7s -> part3 (0.7..1.0s) must write a 1-hop _slice.link directly to bakedClip.id|rootSig!
+            state.selectClip("main", part2.id)
+            state.currentTimeSecs = 0.7f
+            state.performSplit()
+            assertEquals(3, state.mainClips.size)
+            val part3 = state.mainClips[2]
+            val sig3 = state.getCutoutSignatureForClip(part3, isSelected = false)
+            assertTrue("Nested split part3 must have baked manifest", CutoutFrameBaker.hasBakedManifest(ctx, part3.id, sig3))
+            val linkText = File(CutoutFrameBaker.signatureDir(ctx, part3.id, sig3), "_slice.link").readText().trim()
+            assertTrue(
+                "Nested _slice.link must flatten to 1-hop root (${bakedClip.id}|$rootSig|...), got $linkText",
+                linkText.startsWith("${bakedClip.id}|$rootSig|")
+            )
+
+            // Pruning old signatures after re-trimming keeps root files alive as long as slice link exists
+            CutoutFrameBaker.pruneOldClipSignatures(ctx, bakedClip.id, "unrelated_other_sig")
+            assertTrue("Linked root must remain intact for split slices", CutoutFrameBaker.hasBakedManifest(ctx, part3.id, sig3))
+
+            // Trimming part3 via inheritBakedCutoutSlice preserves baked manifest
+            val trimmedPart3 = part3.copy(sourceOffsetSecs = part3.sourceOffsetSecs + 0.1f, durationSecs = 0.2f)
+            state.inheritBakedCutoutSlice(part3, trimmedPart3)
+            val trimmedSig3 = state.getCutoutSignatureForClip(trimmedPart3, isSelected = false)
+            assertTrue("Trimmed cutout slice must retain baked manifest", CutoutFrameBaker.hasBakedManifest(ctx, trimmedPart3.id, trimmedSig3))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `exporter requires multi layer compositor and pre bakes unbaked cutout video layers`() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        installSyntheticSam2Hooks()
+        val videoFile = createDummyVideoFile(ctx, "export_cutout_prebake.mp4")
+        registerSyntheticCutoutVideo(videoFile, width = 120, height = 120, fps = 10, frameCount = 4)
+        val uri = Uri.fromFile(videoFile)
+
+        val cutoutLayer = Media3VideoExporter.LayerExportSpec(
+            trackType = "main",
+            clipId = "clip_export_bake",
+            uri = uri,
+            mediaType = "Video",
+            startSecs = 0f,
+            durationSecs = 0.4f,
+            sourceOffsetSecs = 0f,
+            speedMultiplier = 1.0f,
+            aiCutoutEnabled = true,
+            aiCutoutTargetMode = "Object",
+            aiCutoutActionMode = "KEEP_OBJECT",
+            aiCutoutAnchorX = 0.5f,
+            aiCutoutAnchorY = 0.5f,
+            aiCutoutFeather = 4f,
+            aiCutoutObjectAdjust = 50f
+        )
+        val cfg = Media3VideoExporter.ExportConfig(
+            resolution = "720P",
+            fps = "30",
+            layers = listOf(cutoutLayer)
+        )
+        assertTrue("AI Cutout config must route to multi-layer compositor", Media3VideoExporter.requiresMultiLayerCompositor(cfg))
+
+        val sig = CutoutFrameBaker.buildCutoutSignature(
+            clipId = cutoutLayer.clipId,
+            uriString = uri.toString(),
+            sourceOffsetSecs = cutoutLayer.sourceOffsetSecs,
+            durationSecs = cutoutLayer.durationSecs,
+            speedMultiplier = cutoutLayer.speedMultiplier,
+            targetMode = cutoutLayer.aiCutoutTargetMode,
+            actionMode = cutoutLayer.aiCutoutActionMode,
+            anchorX = cutoutLayer.aiCutoutAnchorX,
+            anchorY = cutoutLayer.aiCutoutAnchorY,
+            feather = cutoutLayer.aiCutoutFeather,
+            objectAdjust = cutoutLayer.aiCutoutObjectAdjust,
+            customPoints = cutoutLayer.aiCutoutCustomPoints
+        )
+        assertFalse(CutoutFrameBaker.hasBakedManifest(ctx, cutoutLayer.clipId, sig))
+
+        val progressUpdates = mutableListOf<Pair<Float, String>>()
+        Media3VideoExporter.ensureVideoCutoutsBakedForExport(ctx, cfg) { pct, msg ->
+            progressUpdates.add(pct to msg)
+        }
+
+        assertTrue("Exporter pre-bake must produce baked manifest", CutoutFrameBaker.hasBakedManifest(ctx, cutoutLayer.clipId, sig))
+        assertTrue("Exporter pre-bake must emit preparation progress messages", progressUpdates.any { it.second.contains("Cutout") })
+        val frame0 = CutoutFrameBaker.getBakedFrameForExportSync(ctx, cutoutLayer.clipId, sig, 0f, 0f, 10f)
+        assertNotNull("Exporter sync lookup must retrieve pre-baked frame 0", frame0)
+    }
+
+    @Test
+    fun `editor canvas stays visible while cutout baking is in progress`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        try {
+            val mainFile = createDummyVideoFile(ctx, "cutout_visible_main.mp4")
+            val ovFile = createDummyVideoFile(ctx, "cutout_visible_ov.mp4")
+            registerSyntheticCutoutVideo(mainFile, width = 120, height = 120, fps = 10, frameCount = 5)
+            registerSyntheticCutoutVideo(ovFile, width = 120, height = 120, fps = 10, frameCount = 5)
+
+            val state = VideoEditorState(coroutineScope = scope, context = ctx).apply {
+                canvasViewportWidth = 360f
+                canvasViewportHeight = 360f
+            }
+            val mainClip = state.importMainMedia(Uri.fromFile(mainFile), "Main Subject Clip", "Video", 0.5f)
+            val ovClip = TimelineClip(
+                id = "ov_visible_cutout",
+                trackType = "overlay",
+                name = "Overlay Subject Clip",
+                uri = Uri.fromFile(ovFile),
+                mediaType = "Video",
+                startSecs = 0f,
+                durationSecs = 0.5f
+            )
+            state.addOverlayClip(ovClip)
+            state.selectClip("main", mainClip.id)
+            state.setActiveLayerAiCutoutEnabled(true)
+            state.isCutoutBaking = true
+            state.activeCutoutBakeClipId = mainClip.id
+            state.activeCutoutBakeSignature = state.getCutoutSignatureForClip(state.mainClips.first(), isSelected = true)
+            state.cutoutProcessedFrames = 1
+            state.cutoutTotalFrames = 5
+            state.cutoutProgressPercent = 20f
+
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    Box(modifier = Modifier.size(360.dp, 260.dp)) {
+                        EditorCanvasView(
+                            state = state,
+                            mainExoPlayer = null,
+                            overlayExoPlayer = null,
+                            onSaveHistory = {},
+                            onShowAddSheet = {}
+                        )
+                    }
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Main cutout layer has no finished frame at current playhead yet, so EditorCanvasView must
+            // keep rendering the underlying video layer instead of an empty black CPU Image slot.
+            composeTestRule.onNodeWithContentDescription("Main Cutout / Chroma", useUnmergedTree = true).assertDoesNotExist()
+            composeTestRule.onNodeWithText("VIDEO LAYER", useUnmergedTree = true).assertIsDisplayed()
+            composeTestRule.onNodeWithText("Main Subject Clip", useUnmergedTree = true).assertIsDisplayed()
+
+            // Now simulate overlay clip actively baking instead
+            state.selectClip("overlay", ovClip.id)
+            state.setActiveLayerAiCutoutEnabled(true)
+            state.isCutoutBaking = true
+            state.activeCutoutBakeClipId = ovClip.id
+            state.activeCutoutBakeSignature = state.getCutoutSignatureForClip(state.overlayClips.first(), isSelected = true)
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithContentDescription("Overlay Cutout / Chroma", useUnmergedTree = true).assertDoesNotExist()
+            composeTestRule.onNodeWithContentDescription("Overlay Video Frame", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `fullscreen preview stays visible while cutout baking is in progress`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        try {
+            val mainFile = createDummyVideoFile(ctx, "cutout_fs_visible_main.mp4")
+            val ovFile = createDummyVideoFile(ctx, "cutout_fs_visible_ov.mp4")
+            registerSyntheticCutoutVideo(mainFile, width = 120, height = 120, fps = 10, frameCount = 5)
+            registerSyntheticCutoutVideo(ovFile, width = 120, height = 120, fps = 10, frameCount = 5)
+
+            val state = VideoEditorState(coroutineScope = scope, context = ctx).apply {
+                canvasViewportWidth = 360f
+                canvasViewportHeight = 360f
+            }
+            val mainClip = state.importMainMedia(Uri.fromFile(mainFile), "FS Main Clip", "Video", 0.5f)
+            val ovClip = TimelineClip(
+                id = "ov_fs_visible_cutout",
+                trackType = "overlay",
+                name = "FS Overlay Clip",
+                uri = Uri.fromFile(ovFile),
+                mediaType = "Video",
+                startSecs = 0f,
+                durationSecs = 0.5f
+            )
+            state.addOverlayClip(ovClip)
+            state.selectClip("main", mainClip.id)
+            state.setActiveLayerAiCutoutEnabled(true)
+            state.isCutoutBaking = true
+            state.activeCutoutBakeClipId = mainClip.id
+            state.activeCutoutBakeSignature = state.getCutoutSignatureForClip(state.mainClips.first(), isSelected = true)
+            state.cutoutProcessedFrames = 1
+            state.cutoutTotalFrames = 5
+            state.cutoutProgressPercent = 20f
+
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    FullscreenPreviewOverlay(
+                        currentRatio = "9:16",
+                        customRatioValue = 9f / 16f,
+                        mainMediaName = mainClip.name,
+                        mainMediaUri = mainClip.uri,
+                        mainMediaType = "Video",
+                        isPlaying = false,
+                        currentTimeSecs = 0f,
+                        maxProjectDurationSecs = 0.5f,
+                        speedMultiplier = 1f,
+                        positionX = 0f,
+                        positionY = 0f,
+                        hasTextLayer = false,
+                        textLayerContent = "",
+                        overlayMediaName = ovClip.name,
+                        overlayMediaUri = ovClip.uri,
+                        overlayMediaType = "Video",
+                        overlayPositionX = 0f,
+                        overlayPositionY = 0f,
+                        selectedTrackType = "main",
+                        onPlayPauseToggle = {},
+                        onSeek = {},
+                        onRewind = {},
+                        onClose = {},
+                        onAddMediaClick = {},
+                        editorState = state,
+                        mainExoPlayer = null,
+                        overlayExoPlayer = null
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithContentDescription("Fullscreen Main Cutout / Chroma", useUnmergedTree = true).assertDoesNotExist()
+            composeTestRule.onNodeWithContentDescription("Fullscreen Main Video Frame", useUnmergedTree = true).assertIsDisplayed()
+            composeTestRule.onNodeWithContentDescription("Fullscreen Overlay Video Frame", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `top header shows single SAM 3_1 pill without MediaPipe cutout option`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        try {
+            installSyntheticSam2Hooks()
+            val photoFile = File(ctx.filesDir, "engine_ui_photo.png").also { f ->
+                f.parentFile?.mkdirs()
+                val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+                f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                tempFiles.add(f)
+            }
+            val state = VideoEditorState(coroutineScope = scope, context = ctx)
+            val clip = state.importMainMedia(Uri.fromFile(photoFile), "EngineTestPhoto", "Photo", 5f)
+            state.selectClip("main", clip.id)
+
+            assertEquals(MediaPipeCutoutEngine.ENGINE_SAM3_1, state.aiCutoutEngine)
+            assertEquals(0f, state.aiCutoutFeather, 0.01f)
+
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    CutoutSettingsView(
+                        state = state.buildStateHolder(),
+                        onClose = { state.cancelOrCloseCutoutDrawer() }
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("cutout_engine_selector").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("cutout_engine_sam3").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("cutout_engine_mediapipe").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("cutout_close_button").assertIsDisplayed()
+            composeTestRule.onNodeWithText("SAM 3.1").assertIsDisplayed()
+
+            state.selectCutoutTargetMode("Body")
+            composeTestRule.waitForIdle()
+            assertEquals(MediaPipeCutoutEngine.ENGINE_SAM3_1, state.aiCutoutEngine)
+            state.selectCutoutTargetMode("Object")
+            composeTestRule.waitForIdle()
+            assertEquals(MediaPipeCutoutEngine.ENGINE_SAM3_1, state.aiCutoutEngine)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `legacy cutout engine strings normalize cleanly to SAM 3_1 across Object and Body modes`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val samBackend = SyntheticSam2Backend()
+        val proposalSession = SyntheticProposalSession()
+        Sam2OnnxEngine.testBackendFactory = { samBackend }
+        OnDeviceObjectProposalHelper.testSessionFactory = { proposalSession }
+
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            val c = Canvas(this)
+            c.drawColor(Color.rgb(20, 24, 30))
+            c.drawRect(16f, 12f, 48f, 52f, Paint().apply { color = Color.rgb(220, 180, 140) })
+        }
+
+        // Legacy MEDIAPIPE string must normalize to SAM 3.1 and run SAM backend
+        assertEquals(MediaPipeCutoutEngine.ENGINE_SAM3_1, MediaPipeCutoutEngine.normalizeEngine("MEDIAPIPE"))
+        assertEquals(MediaPipeCutoutEngine.ENGINE_SAM3_1, MediaPipeCutoutEngine.normalizeEngine("SAM_3_PRO"))
+        assertEquals(MediaPipeCutoutEngine.ENGINE_SAM3_1, MediaPipeCutoutEngine.normalizeEngine("SAM 3.1"))
+
+        val objRes = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = bmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+            featherRadius = 0f,
+            engine = "MEDIAPIPE"
+        )
+        assertFalse("All cutout modes must set usedMediaPipeModel=false", objRes.usedMediaPipeModel)
+        assertTrue(samBackend.encodeImageCalls >= 1)
+
+        val samBody = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = bmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+            featherRadius = 0f,
+            engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+        )
+        assertFalse("SAM_3_1 Body mode must set usedMediaPipeModel=false", samBody.usedMediaPipeModel)
+        assertTrue(samBackend.decodeMaskCalls >= 2)
+    }
+
+    @Test
+    fun `guided filter and soft edge alpha ramp eliminate background ghosting while anti-aliasing boundary pixels`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        installSyntheticSam2Hooks()
+
+        // 1. Verify uncertain far background (0.40) quantizes to 0, deep interior (0.95) to 255, and boundary edge is soft
+        val w32 = 32
+        val h32 = 32
+        val stripBmp = Bitmap.createBitmap(w32, h32, Bitmap.Config.ARGB_8888).apply {
+            val c = Canvas(this)
+            c.drawColor(Color.rgb(20, 20, 20))
+            c.drawRect(16f, 0f, 32f, 32f, Paint().apply { color = Color.rgb(230, 230, 230) })
+        }
+        val stripPx = IntArray(w32 * h32)
+        stripBmp.getPixels(stripPx, 0, w32, 0, 0, w32, h32)
+        val rawProbs = FloatArray(w32 * h32) { idx ->
+            val x = idx % w32
+            when {
+                x < 10 -> 0.40f
+                x < 16 -> 0.49f
+                x < 22 -> 0.55f
+                else -> 0.95f
+            }
+        }
+        val stripRefined = FloatArray(w32 * h32)
+        com.example.utils.HighResCutoutMatting.refineBoundaryProbabilities(
+            prob = rawProbs,
+            srcPixels = stripPx,
+            outProb = stripRefined,
+            w = w32,
+            h = h32,
+            featherRadius = 0f
+        )
+        assertTrue("Deep exterior must drop well below cutoff (${stripRefined[16 * 32 + 4]})", stripRefined[16 * 32 + 4] < 0.05f)
+        assertTrue("Deep interior must remain solid (${stripRefined[16 * 32 + 28]})", stripRefined[16 * 32 + 28] > 0.95f)
+
+        // 2. Verify SAM 3.1 segmentFrameMask + applyMaskToBitmap + verifyRgbaTransparency keeps deep background clean (0)
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            val c = Canvas(this)
+            c.drawColor(Color.rgb(24, 34, 48))
+            c.drawCircle(32f, 32f, 18f, Paint().apply { color = Color.rgb(240, 220, 195) })
+        }
+        val mask = MediaPipeCutoutEngine.segmentFrameMask(
+            context = ctx,
+            sourceBitmap = bmp,
+            targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+            featherRadius = 0f,
+            objectAdjust = 50f,
+            engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+        )
+        val out = MediaPipeCutoutEngine.applyMaskToBitmap(bmp, mask, MediaPipeCutoutEngine.ACTION_KEEP_OBJECT)
+        val stats = CutoutFrameBaker.verifyRgbaTransparency(out)
+        assertTrue("Expected narrow soft boundary translucency without full-image ghosting (was ${stats.translucentPixels}/${stats.totalPixels})", stats.translucentPixels in 1..(stats.totalPixels / 5))
+        assertTrue(stats.transparentPixels > 0)
+        assertTrue(stats.opaquePixels > 0)
+
+        // 3. Verify selectWholeObjectCandidateIndex prefers complete prompt-box object over half-object sub-part
+        val mw = 32
+        val mh = 32
+        val halfLogits = FloatArray(mw * mh) { idx ->
+            val x = idx % mw
+            val y = idx / mw
+            if (x in 8..23 && y in 8..16) 4.0f else -4.0f
+        }
+        val wholeLogits = FloatArray(mw * mh) { idx ->
+            val x = idx % mw
+            val y = idx / mw
+            if (x in 8..23 && y in 8..24) 4.0f else -4.0f
+        }
+        val picked = com.example.utils.Sam2VideoTrackerSession.selectWholeObjectCandidateIndex(
+            candidates = Sam2DecodedCandidates(
+                objectId = 1,
+                candidateMasks512 = arrayOf(halfLogits, wholeLogits),
+                iouPreds = floatArrayOf(0.90f, 0.85f),
+                objectScoreLogit = 4.0f,
+                objectPointers256 = arrayOf(FloatArray(256), FloatArray(256))
+            ),
+            imageSize = mw,
+            points = floatArrayOf(8f, 8f, 24f, 25f, 16f, 11f),
+            labels = intArrayOf(2, 3, 1),
+            numPoints = 3,
+            predictedBox = floatArrayOf(0.25f, 0.25f, 0.75f, 0.78f)
+        )
+        assertEquals("Whole-object candidate covering complete prompt box must beat half-object candidate", 1, picked)
+    }
+
+    @Test
+    fun `sam 3_1 body models check aligns with unified manifest and non-human object custom cutout segments cleanly`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            installSyntheticSam2Hooks()
+            Sam2ModelManager.modelsRootDir(ctx).deleteRecursively()
+
+            // Verify Body model readiness is unified with SAM 3.1 ONNX verification
+            assertFalse(Sam2ModelManager.areBodyModelsVerified(ctx))
+            assertFalse(Sam2ModelManager.areAllModelsVerified(ctx))
+
+            val nonHumanBmp = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(22, 32, 54))
+                c.drawCircle(64f, 64f, 28f, Paint().apply { color = Color.rgb(245, 195, 45) })
+            }
+
+            val objMask = MediaPipeCutoutEngine.segmentFrameMask(
+                context = ctx,
+                sourceBitmap = nonHumanBmp,
+                targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                featherRadius = 0f,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertFalse(objMask.usedMediaPipeModel)
+            assertTrue("SAM 3.1 Object mode must segment non-human circle (${objMask.coverageFraction})", objMask.coverageFraction in 0.08f..0.45f)
+            assertEquals("Center of non-human object must be solid 255", 255, objMask.alphaMask[64 * 128 + 64].toInt() and 0xFF)
+            assertEquals("Background corner must be 0", 0, objMask.alphaMask[4 * 128 + 4].toInt() and 0xFF)
+            val objTranslucent = objMask.alphaMask.count { (it.toInt() and 0xFF) in 1..254 }
+            assertTrue("Expected narrow soft boundary without full-frame ghosting ($objTranslucent)", objTranslucent <= (objMask.alphaMask.size * 0.12f).toInt())
+
+            val customMask = MediaPipeCutoutEngine.segmentFrameMask(
+                context = ctx,
+                sourceBitmap = nonHumanBmp,
+                targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+                featherRadius = 0f,
+                customPoints = listOf(
+                    CutoutPromptPoint(objectId = 1, normX = 0.5f, normY = 0.5f, isPositive = true),
+                    CutoutPromptPoint(objectId = 1, normX = 0.08f, normY = 0.08f, isPositive = false)
+                ),
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertFalse(customMask.usedMediaPipeModel)
+            assertTrue("SAM 3.1 Custom mode must segment tapped non-human object", customMask.coverageFraction in 0.08f..0.45f)
+            assertEquals(255, customMask.alphaMask[64 * 128 + 64].toInt() and 0xFF)
+            assertEquals(0, customMask.alphaMask[8 * 128 + 8].toInt() and 0xFF)
+        }
+    }
+
+    @Test
+    fun `small 480px photo cutout bakes at 4K 3840px resolution with sharp pixels across Body and Object on SAM 3_1`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            installSyntheticSam2Hooks()
+
+            val smallBmp = Bitmap.createBitmap(480, 360, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(25, 95, 195))
+                c.drawOval(130f, 55f, 350f, 315f, Paint().apply { color = Color.rgb(230, 175, 135) })
+                c.drawArc(128f, 45f, 352f, 165f, 180f, 180f, false, Paint().apply {
+                    color = Color.rgb(28, 22, 20)
+                    strokeWidth = 10f
+                    style = Paint.Style.STROKE
+                })
+            }
+            val smallPhotoFile = createDummyPhotoFile(ctx, "small_480_photo.png", smallBmp)
+
+            // 1. Bake 480px photo in Body mode via SAM 3.1
+            val bodyBake = com.example.utils.CutoutSegmentationHelper.bakePhotoCutout(
+                context = ctx,
+                clipId = "clip_480_body_sam",
+                uri = Uri.fromFile(smallPhotoFile),
+                mediaType = "Photo",
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                feather = 0f,
+                objectAdjust = 50f,
+                customPoints = emptyList(),
+                signature = "sig_480_body_sam",
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertTrue("SAM 3.1 Body 480px bake must succeed: ${bodyBake.errorMessage}", bodyBake.success)
+            assertEquals("Output width must be 4K (3840)", 3840, bodyBake.width)
+            assertEquals("Output height must preserve 4:3 at 4K (2880)", 2880, bodyBake.height)
+            val bodyStats = CutoutFrameBaker.verifyRgbaTransparency(bodyBake.bitmap!!)
+            assertTrue("SAM 3.1 Body 4K must keep solid interior, clean BG, and narrow soft edge", bodyStats.opaquePixels > 0 && bodyStats.transparentPixels > 0 && bodyStats.translucentPixels in 1..(bodyStats.totalPixels / 10))
+            assertEquals(255, Color.alpha(bodyBake.bitmap!!.getPixel(1920, 1440)))
+            assertEquals(0, Color.alpha(bodyBake.bitmap!!.getPixel(20, 20)))
+            assertTrue("4K PNG file must exist on disk", File(bodyBake.outputPath!!).exists())
+
+            // 2. Bake same 480px photo in Object mode via SAM 3.1
+            val samBake = com.example.utils.CutoutSegmentationHelper.bakePhotoCutout(
+                context = ctx,
+                clipId = "clip_480_sam",
+                uri = Uri.fromFile(smallPhotoFile),
+                mediaType = "Photo",
+                targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                feather = 0f,
+                objectAdjust = 50f,
+                customPoints = emptyList(),
+                signature = "sig_480_sam",
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertTrue("SAM 3.1 Object 480px bake must succeed: ${samBake.errorMessage}", samBake.success)
+            assertEquals("SAM 3.1 output width must be 4K (3840)", 3840, samBake.width)
+            assertEquals("SAM 3.1 output height must be 4K (2880)", 2880, samBake.height)
+            val samStats = CutoutFrameBaker.verifyRgbaTransparency(samBake.bitmap!!)
+            assertTrue("SAM 3.1 Object 4K must keep solid interior, clean BG, and narrow soft edge", samStats.opaquePixels > 0 && samStats.transparentPixels > 0 && samStats.translucentPixels in 1..(samStats.totalPixels / 10))
+            assertEquals(255, Color.alpha(samBake.bitmap!!.getPixel(1920, 1440)))
+            assertEquals(0, Color.alpha(samBake.bitmap!!.getPixel(20, 20)))
+        }
+    }
+
+    @Test
+    fun `sam 3_1 cutout never recycles caller or cached preview bitmaps and prevents createBitmap crash`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            com.example.utils.CutoutSegmentationHelper.clearAspectRatioCache(null)
+            MediaPipeCutoutEngine.clearPreviewCaches()
+            val samBackend = object : SyntheticSam2Backend() {
+                override fun encodeImage(bitmap: Bitmap): Sam2VisionFeatures {
+                    assertFalse("Backend must never receive an already-recycled bitmap", bitmap.isRecycled)
+                    return super.encodeImage(bitmap)
+                }
+            }
+            installSyntheticSam2Hooks(backend = samBackend)
+
+            val srcBmp = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(25, 35, 50))
+                c.drawCircle(160f, 160f, 80f, Paint().apply { color = Color.rgb(220, 60, 45) })
+            }
+            val photoFile = createDummyPhotoFile(ctx, "no_recycle_regression.jpg", srcBmp)
+            val uri = Uri.fromFile(photoFile)
+
+            // Repeated yellow preview + processed frame calls (simulating slider / mode switches)
+            val prev1 = com.example.utils.CutoutSegmentationHelper.generateYellowHighlightPreview(
+                context = ctx,
+                uri = uri,
+                mediaType = "Photo",
+                timestampSecs = 0f,
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                objectAdjust = 49f,
+                featherRadius = 0f,
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertNotNull("Yellow highlight preview must succeed", prev1)
+
+            val prev2 = com.example.utils.CutoutSegmentationHelper.getProcessedBitmapCached(
+                context = ctx,
+                uri = uri,
+                mediaType = "Photo",
+                timestampSecs = 0f,
+                enableCutout = true,
+                cutoutFeather = 0f,
+                enableChroma = false,
+                chromaKeyColorInt = Color.GREEN,
+                chromaThreshold = 50f,
+                chromaFeather = 15f,
+                chromaSpill = 20f,
+                cutoutTargetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                cutoutAnchorX = 0.5f,
+                cutoutAnchorY = 0.5f,
+                cutoutObjectAdjust = 49f,
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertNotNull("Processed preview bitmap must not fail on cached raw frame", prev2)
+            assertFalse("Processed preview bitmap must stay unrecycled", prev2!!.isRecycled)
+
+            // Caller source bitmap passed directly to 4K cutout must remain unrecycled
+            val out4k = MediaPipeCutoutEngine.segmentAndApply4KCutout(
+                context = ctx,
+                sourceBitmap = srcBmp,
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                featherRadius = 0f,
+                objectAdjust = 49f,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertFalse("Caller srcBmp must remain alive after segmentAndApply4KCutout", srcBmp.isRecycled)
+            assertNotNull("4K cutout bitmap must succeed", out4k.bitmap)
+            val totalOut4k = out4k.width * out4k.height
+            assertTrue("Expected narrow soft boundary translucency (was ${out4k.translucentPixels}/$totalOut4k)", out4k.translucentPixels in 1..(totalOut4k / 10))
+            assertTrue("Must contain opaque foreground and transparent background", out4k.opaquePixels > 0 && out4k.transparentPixels > 0)
+        }
+    }
+
+    @Test
+    fun `sam 3_1 body and object modes segment real spiderman costumed subjects cleanly without corner contamination`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            MediaPipeCutoutEngine.clearPreviewCaches()
+            installSyntheticSam2Hooks(
+                proposals = SyntheticProposalSession(
+                    carBox = Sam2BoxPrompt(1, 0.08f, 0.12f, 0.92f, 0.94f),
+                    personBoxesPerCall = listOf(listOf(Sam2BoxPrompt(1, 0.08f, 0.12f, 0.92f, 0.94f)))
+                )
+            )
+
+            fun resolveFixtureFile(name: String): File? {
+                val candidates = listOf(
+                    File("public/assets/aistudio/$name"),
+                    File("../public/assets/aistudio/$name"),
+                    File("../../public/assets/aistudio/$name")
+                )
+                return candidates.firstOrNull { it.exists() && it.length() > 0L }
+            }
+
+            val actionFile = resolveFixtureFile("Marvels-Spider-Man-4K-7-900x900_3c6cc518.jpg")
+            val bustFile = resolveFixtureFile("images_de886073.jpeg")
+            if (actionFile == null || bustFile == null) return@runBlocking
+
+            // 1) Action Spider-Man photo (multi-color red/blue/white + outstretched hand + dark studio BG)
+            val actionBmp = android.graphics.BitmapFactory.decodeFile(
+                actionFile.absolutePath,
+                android.graphics.BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            )
+            assertNotNull(actionBmp)
+            val actionResult = MediaPipeCutoutEngine.segmentFrameMask(
+                context = ctx,
+                sourceBitmap = actionBmp!!,
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                featherRadius = 0f,
+                objectAdjust = 49f,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertTrue("Action Spider-Man coverage should match subject (${actionResult.coverageFraction})", actionResult.coverageFraction in 0.12f..0.75f)
+            val aw = actionResult.width
+            val ah = actionResult.height
+            assertEquals("Top-left studio BG must be transparent", 0, actionResult.alphaMask[(0.04f * ah).toInt() * aw + (0.04f * aw).toInt()].toInt() and 0xFF)
+            assertEquals("Top-right studio BG must be transparent", 0, actionResult.alphaMask[(0.04f * ah).toInt() * aw + (0.96f * aw).toInt()].toInt() and 0xFF)
+            assertEquals("Chest emblem core must be solid opaque", 255, actionResult.alphaMask[(0.44f * ah).toInt() * aw + (0.48f * aw).toInt()].toInt() and 0xFF)
+            assertEquals("Masked head must be solid opaque", 255, actionResult.alphaMask[(0.27f * ah).toInt() * aw + (0.49f * aw).toInt()].toInt() and 0xFF)
+            val actionTranslucent = actionResult.alphaMask.count { (it.toInt() and 0xFF) in 1..254 }
+            assertTrue("Expected clean soft boundary (<12% translucent, was $actionTranslucent/${actionResult.alphaMask.size})", actionTranslucent <= (actionResult.alphaMask.size * 0.12f).toInt())
+
+            // 2) Close-up bust Spider-Man photo (shoulders touch bottom corners + glowing white eyes)
+            val bustBmp = android.graphics.BitmapFactory.decodeFile(
+                bustFile.absolutePath,
+                android.graphics.BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            )
+            assertNotNull(bustBmp)
+            val bustResult = MediaPipeCutoutEngine.segmentFrameMask(
+                context = ctx,
+                sourceBitmap = bustBmp!!,
+                targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                featherRadius = 0f,
+                objectAdjust = 49f,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            val bw = bustResult.width
+            val bh = bustResult.height
+            assertTrue("Bust Spider-Man coverage must capture full bust (${bustResult.coverageFraction})", bustResult.coverageFraction in 0.25f..0.75f)
+            assertEquals("Top-left bokeh BG must be transparent", 0, bustResult.alphaMask[(0.05f * bh).toInt() * bw + (0.05f * bw).toInt()].toInt() and 0xFF)
+            assertEquals("Top-right bokeh BG must be transparent", 0, bustResult.alphaMask[(0.05f * bh).toInt() * bw + (0.95f * bw).toInt()].toInt() and 0xFF)
+            assertEquals("Center mask must be solid opaque", 255, bustResult.alphaMask[(0.50f * bh).toInt() * bw + (0.50f * bw).toInt()].toInt() and 0xFF)
+            assertEquals("Glowing left eye must be preserved opaque", 255, bustResult.alphaMask[(0.49f * bh).toInt() * bw + (0.37f * bw).toInt()].toInt() and 0xFF)
+
+            // 3) 4K cutout on real Spider-Man action photo must output 11MP-capped soft-matted alpha with clean borders
+            val (exp4KW, exp4KH) = com.example.utils.HighResCutoutMatting.computeTarget4KDimensions(actionBmp.width, actionBmp.height)
+            val action4K = MediaPipeCutoutEngine.segmentAndApply4KCutout(
+                context = ctx,
+                sourceBitmap = actionBmp,
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                featherRadius = 0f,
+                objectAdjust = 49f,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertNotNull("4K Spider-Man cutout bitmap must succeed", action4K.bitmap)
+            assertEquals(exp4KW, action4K.width)
+            assertEquals(exp4KH, action4K.height)
+            val total4kPx = action4K.width * action4K.height
+            assertTrue("4K cutout should produce narrow soft anti-aliased edges (was ${action4K.translucentPixels}/$total4kPx)", action4K.translucentPixels in 1..(total4kPx / 10))
+            assertEquals(0, Color.alpha(action4K.bitmap!!.getPixel(60, 60)))
+            assertEquals(255, Color.alpha(action4K.bitmap!!.getPixel((0.48f * action4K.width).toInt(), (0.44f * action4K.height).toInt())))
+        }
+    }
+
+    @Test
+    fun `bilateral edge refinement preserves sharp boundary and non-square 4K dense selection preserves fine curves`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            MediaPipeCutoutEngine.clearPreviewCaches()
+            installSyntheticSam2Hooks()
+
+            // 1. Create a 512x512 crisp circle (true radius = 110px) on distinct studio background
+            val w = 512
+            val h = 512
+            val cx = w / 2f
+            val cy = h / 2f
+            val trueR = 110f
+            val circleBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(26, 74, 122))
+                c.drawCircle(cx, cy, trueR, Paint().apply {
+                    color = Color.rgb(228, 66, 36)
+                    isAntiAlias = false
+                })
+            }
+
+            val refined = MediaPipeCutoutEngine.segmentFrameMask(
+                context = ctx,
+                sourceBitmap = circleBmp,
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                featherRadius = 0f,
+                objectAdjust = 50f,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+
+            assertEquals("Interior foreground must remain 255", 255, refined.alphaMask[256 * w + 256].toInt() and 0xFF)
+            assertEquals("True edge inner side (r=95) must remain 255", 255, refined.alphaMask[256 * w + (256 + 95)].toInt() and 0xFF)
+            assertEquals("Exterior background (r=135) must remain 0", 0, refined.alphaMask[256 * w + (256 + 135)].toInt() and 0xFF)
+
+            // 2. Non-square 960x480 Object mode must preserve crisp aspect-preserving 4K cutout
+            val wideBmp = Bitmap.createBitmap(960, 480, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(18, 32, 48))
+                c.drawOval(260f, 80f, 700f, 400f, Paint().apply {
+                    color = Color.rgb(240, 185, 50)
+                    isAntiAlias = false
+                })
+            }
+            val wideCut = MediaPipeCutoutEngine.segmentAndApply4KCutout(
+                context = ctx,
+                sourceBitmap = wideBmp,
+                targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                featherRadius = 0f,
+                objectAdjust = 50f,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertNotNull(wideCut.bitmap)
+            assertEquals(3840, wideCut.width)
+            assertEquals(1920, wideCut.height)
+            assertTrue("Wide 4K cutout should produce narrow soft edge anti-aliasing", wideCut.translucentPixels in 1..((wideCut.width * wideCut.height) / 10))
+            assertEquals(255, Color.alpha(wideCut.bitmap!!.getPixel(1920, 960)))
+            assertEquals("Outside top boundary must stay clean transparent", 0, Color.alpha(wideCut.bitmap!!.getPixel(1920, 220)))
+        }
+    }
+
+    @Test
+    fun `photo preview shares neural inference with 4K prewarm and instant cutout apply serves from RAM immediately`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            MediaPipeCutoutEngine.clearPreviewCaches()
+            CutoutSegmentationHelper.clearAspectRatioCache(null)
+            CutoutFrameBaker.clearAllCache(ctx)
+
+            val imgFile = java.io.File(ctx.cacheDir, "instant_prewarm_test_${System.currentTimeMillis()}.png")
+            val srcBmp = Bitmap.createBitmap(480, 480, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(16, 40, 80))
+                c.drawCircle(240f, 240f, 110f, Paint().apply { color = Color.rgb(230, 80, 40) })
+            }
+            java.io.FileOutputStream(imgFile).use { fos ->
+                srcBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            }
+            val uri = Uri.fromFile(imgFile)
+
+            val samBackend = SyntheticSam2Backend()
+            installSyntheticSam2Hooks(backend = samBackend)
+
+            // 1. Yellow preview runs SAM 3.1 once
+            val yellow = CutoutSegmentationHelper.generateYellowHighlightPreview(
+                context = ctx,
+                uri = uri,
+                mediaType = "Photo",
+                timestampSecs = 0f,
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertNotNull(yellow)
+            val encodeCountAfterPreview = samBackend.encodeImageCalls
+            assertTrue("SAM 3.1 must run during preview", encodeCountAfterPreview >= 1)
+
+            val clipId = "clip_instant_1"
+            val sig = CutoutFrameBaker.buildCutoutSignature(
+                clipId = clipId,
+                uriString = uri.toString(),
+                sourceOffsetSecs = 0f,
+                durationSecs = 4f,
+                speedMultiplier = 1f,
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                feather = 0f,
+                objectAdjust = 50f,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+
+            // 2. Pre-warm reuses preview's neural mask in RAM (encodeImageCalls stays unchanged) and populates 4K result in RAM
+            val prewarmed = CutoutSegmentationHelper.prewarmPhotoCutout(
+                context = ctx,
+                clipId = clipId,
+                uri = uri,
+                mediaType = "Photo",
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                feather = 0f,
+                objectAdjust = 50f,
+                customPoints = emptyList(),
+                signature = sig,
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            val (expW, expH) = com.example.utils.HighResCutoutMatting.computeTarget4KDimensions(480, 480)
+            assertTrue(prewarmed.success)
+            assertEquals(expW, prewarmed.width)
+            assertEquals(expH, prewarmed.height)
+            assertEquals("4K pre-warm must reuse neural mask without re-running model", encodeCountAfterPreview, samBackend.encodeImageCalls)
+            assertNotNull(CutoutSegmentationHelper.getPrewarmedPhotoCutout(sig))
+            assertTrue(CutoutFrameBaker.hasBakedManifest(ctx, clipId, sig))
+
+            // 3. Instant apply hits RAM cache immediately and triggers async disk save without re-running model
+            val instant = CutoutSegmentationHelper.executeInstantPhotoCutout(
+                context = ctx,
+                clipId = clipId,
+                uri = uri,
+                mediaType = "Photo",
+                targetMode = MediaPipeCutoutEngine.TARGET_BODY,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                feather = 0f,
+                objectAdjust = 50f,
+                customPoints = emptyList(),
+                signature = sig,
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertTrue(instant.success)
+            assertEquals("Instant cutout apply must not re-run model", encodeCountAfterPreview, samBackend.encodeImageCalls)
+            assertNotNull(CutoutFrameBaker.loadBakedPhotoCutout(ctx, clipId, sig))
+            CutoutFrameBaker.awaitPendingPhotoDiskSave(clipId, sig)
+            assertTrue("Background disk persistence must complete cleanly", CutoutFrameBaker.hasBakedManifest(ctx, clipId, sig))
+        }
+    }
+
+    @Test
+    fun `fast guided filter erode feather strips background halo and keeps deep background clean`() {
+        val w = 96
+        val h = 96
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            val c = Canvas(this)
+            c.drawColor(Color.rgb(20, 175, 225)) // cyan background
+            c.drawRect(28f, 28f, 68f, 68f, Paint().apply {
+                color = Color.rgb(225, 45, 35) // red subject
+                isAntiAlias = false
+            })
+        }
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+
+        // Coarse mask inflated by 3px exterior halo around true red square (25..70 instead of 28..68)
+        val prob = FloatArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                prob[y * w + x] = when {
+                    x in 30..65 && y in 30..65 -> 0.96f
+                    x in 25..70 && y in 25..70 -> 0.56f
+                    else -> 0.04f
+                }
+            }
+        }
+        val refined = FloatArray(w * h)
+        com.example.utils.HighResCutoutMatting.refineBoundaryProbabilities(
+            prob = prob,
+            srcPixels = px,
+            outProb = refined,
+            w = w,
+            h = h,
+            featherRadius = 0f
+        )
+
+        assertTrue("Deep foreground center must stay >= 0.99f", refined[48 * w + 48] >= 0.99f)
+        assertTrue("Deep exterior corner must stay <= 0.01f", refined[6 * w + 6] <= 0.01f)
+        // Outer halo pixel at x=25, y=48 (3px outside subject) must be attenuated well below threshold
+        assertTrue("Halo pixel 3px outside true boundary must be eroded/attenuated (was ${refined[48 * w + 25]})", refined[48 * w + 25] < 0.45f)
+    }
+
+    @Test
+    fun `edge color decontamination removes background spill halo on translucent boundary pixels`() {
+        val w = 64
+        val h = 64
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val px = IntArray(w * h)
+        val maskBytes = ByteArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                if (x < 28) {
+                    px[idx] = Color.rgb(230, 35, 30) // pure red subject
+                    maskBytes[idx] = 255.toByte()
+                } else if (x in 28..31) {
+                    // Simulated mixed edge pixel contaminated by 60% cyan BG spill (should become redder after decontamination!)
+                    px[idx] = Color.rgb(95, 160, 175)
+                    maskBytes[idx] = 128.toByte()
+                } else {
+                    px[idx] = Color.rgb(0, 225, 240) // bright cyan background
+                    maskBytes[idx] = 0
+                }
+            }
+        }
+        bmp.setPixels(px, 0, w, 0, 0, w, h)
+
+        val maskRes = MediaPipeCutoutEngine.SegmentationMaskResult(
+            width = w,
+            height = h,
+            alphaMask = maskBytes,
+            centroidX = 0.25f,
+            centroidY = 0.5f,
+            coverageFraction = 0.46f,
+            usedMediaPipeModel = false
+        )
+        val decontamBmp = MediaPipeCutoutEngine.applyMaskToBitmap(bmp, maskRes, MediaPipeCutoutEngine.ACTION_KEEP_OBJECT)
+        val rimColor = decontamBmp.getPixel(29, 32)
+        val outA = Color.alpha(rimColor)
+        val outR = Color.red(rimColor)
+        val outB = Color.blue(rimColor)
+        assertTrue("Rim alpha must remain translucent ($outA)", outA in 60..200)
+        assertTrue("Decontaminated rim red ($outR) must exceed blue ($outB) after removing cyan BG spill", outR > outB)
+    }
+
+    @Test
+    fun `optical flow keyframe propagation tracks moving subject and temporal EMA smooths with scene cut guard`() {
+        val w = 96
+        val h = 96
+        val frame0 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            val c = Canvas(this)
+            c.drawColor(Color.rgb(20, 25, 35))
+            c.drawRect(24f, 24f, 52f, 52f, Paint().apply { color = Color.rgb(240, 200, 60) })
+        }
+        val frame1 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            val c = Canvas(this)
+            c.drawColor(Color.rgb(20, 25, 35))
+            c.drawRect(30f, 28f, 58f, 56f, Paint().apply { color = Color.rgb(240, 200, 60) })
+        }
+        val prob0 = FloatArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (x in 24..51 && y in 24..51) 0.96f else 0.02f
+        }
+        val luma0 = com.example.utils.CutoutOpticalFlowTracker.extractCompactLuma(frame0)
+        val (warpedProb, highConf) = com.example.utils.CutoutOpticalFlowTracker.propagateAndRefineFrameMask(
+            prevLuma = luma0,
+            prevProb = prob0,
+            currBitmap = frame1,
+            featherRadius = 0f
+        )
+        assertTrue("Optical flow tracking across modest motion must report high confidence", highConf)
+        // New shifted center (44, 42) must stay foreground; vacated left edge (24, 38) must drop!
+        assertTrue("Moved subject center must stay foreground (${warpedProb[42 * w + 44]})", warpedProb[42 * w + 44] > 0.70f)
+        assertTrue("Vacated original edge should drop (${warpedProb[38 * w + 24]})", warpedProb[38 * w + 24] < 0.45f)
+
+        // Temporal EMA check (0.6*prev + 0.4*curr) + Scene Cut snap check
+        val prevA = ByteArray(100) { 100.toByte() }
+        val currA = ByteArray(100) { 200.toByte() }
+        val emaA = com.example.utils.CutoutOpticalFlowTracker.applyTemporalEmaBytes(prevA, currA, prevWeight = 0.6f)
+        assertEquals("0.6 * 100 + 0.4 * 200 must equal 140", 140, emaA[0].toInt() and 0xFF)
+
+        val scenePrev = ByteArray(100) { 0 }
+        val sceneCurr = ByteArray(100) { 255.toByte() }
+        val snapped = com.example.utils.CutoutOpticalFlowTracker.applyTemporalEmaBytes(scenePrev, sceneCurr, prevWeight = 0.6f)
+        assertEquals("Full scene cut (>45% flip) must snap directly to current mask", 255, snapped[0].toInt() and 0xFF)
+    }
+
+    @Test
+    fun `cutout frame baker skips SAM inference on inter-frames using optical flow propagation`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val backend = SyntheticSam2Backend()
+            installSyntheticSam2Hooks(backend = backend)
+            CutoutFrameBaker.clearAllCache(ctx)
+            CutoutFrameBaker.forceKeyframeTrackingForTest = true
+            try {
+                val vidFile = createDummyVideoFile(ctx, "keyframe_skip_14f.mp4")
+                registerSyntheticCutoutVideo(vidFile, width = 128, height = 128, fps = 10, frameCount = 14)
+
+                val result = CutoutFrameBaker.bakeVideoCutoutFrames(
+                    context = ctx,
+                    clipId = "clip_kf_14f",
+                    uri = Uri.fromFile(vidFile),
+                    sourceOffsetSecs = 0f,
+                    clipDurationSecs = 1.4f,
+                    speedMultiplier = 1f,
+                    targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+                    actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                    anchorX = 0.5f,
+                    anchorY = 0.5f,
+                    feather = 0f,
+                    objectAdjust = 50f,
+                    signature = "sig_kf_14f",
+                    isSessionValid = { true },
+                    onProgress = { _, _, _ -> },
+                    engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+                )
+
+                assertTrue("Bake must succeed: ${result.errorMessage}", result.success)
+                assertEquals(14, result.bakedFrames)
+                // 14 frames with KEYFRAME_INTERVAL=12 -> only frames 0 and 12 invoke SAM encoder (2 calls vs 14)!
+                assertEquals(
+                    "Optical-flow keyframe skip must run SAM encoder only on keyframes 0 and 12",
+                    2,
+                    backend.encodeImageCalls
+                )
+                val frame7 = CutoutFrameBaker.loadBakedFrame(ctx, "clip_kf_14f", "sig_kf_14f", 0.7f, 0f, 10f)
+                assertNotNull("Inter-frame 7 baked via optical flow must decode cleanly", frame7)
+                assertEquals(0, Color.alpha(frame7!!.getPixel(4, 4)))
+            } finally {
+                CutoutFrameBaker.forceKeyframeTrackingForTest = false
+            }
+        }
+    }
+
+    @Test
+    fun `cleanMask removes stray foreground blobs and fills small interior holes while preserving exterior background`() {
+        val w = 64
+        val h = 64
+        val probs = FloatArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                // Interior missing 3x3 hole inside main square (simulating logo/eye/button drop-out)
+                x in 30..32 && y in 30..32 -> 0.05f
+                // Main foreground subject (20..44 x 20..44)
+                x in 20..44 && y in 20..44 -> 0.96f
+                // Small disconnected stray FG speck in background (3x3 at corner)
+                x in 4..6 && y in 4..6 -> 0.95f
+                else -> 0.02f
+            }
+        }
+        val cleaned = com.example.utils.HighResCutoutMatting.cleanMaskProbabilities(probs, w, h)
+        assertEquals("Small stray FG noise blob must be pruned to 0", 0f, cleaned[5 * w + 5], 0.01f)
+        assertEquals("Small enclosed interior hole must be filled to 1", 1f, cleaned[31 * w + 31], 0.01f)
+        assertTrue("Exterior border background must stay <= 0.05", cleaned[1 * w + 1] <= 0.05f)
+        assertTrue("Main foreground interior must stay >= 0.9", cleaned[25 * w + 25] >= 0.9f)
+    }
+
+    @Test
+    fun `computeOptimalCutoutBatchSize picks up to 30 and batch video bake emits 30 frame milestone jumps`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val backend = SyntheticSam2Backend()
+            installSyntheticSam2Hooks(backend = backend)
+            CutoutFrameBaker.clearAllCache(ctx)
+
+            val autoBatch = CutoutFrameBaker.computeOptimalCutoutBatchSize(ctx, frameWidth = 1080, frameHeight = 1920)
+            assertTrue("Auto batch size must scale up to 30 frames (got $autoBatch)", autoBatch in 20..30)
+            CutoutFrameBaker.batchSizeOverrideForTest = 50
+            assertEquals("Batch ceiling must stay capped at 30 frames", 30, CutoutFrameBaker.computeOptimalCutoutBatchSize(ctx, 1080, 1920))
+
+            val vidFile = createDummyVideoFile(ctx, "batch_30f.mp4")
+            registerSyntheticCutoutVideo(vidFile, width = 128, height = 128, fps = 30, frameCount = 30)
+
+            // Test batch size 20 -> milestone progress jumps 0 -> 20 -> 30
+            CutoutFrameBaker.forceKeyframeTrackingForTest = true
+            CutoutFrameBaker.batchSizeOverrideForTest = 20
+            val reported20 = mutableListOf<Int>()
+            try {
+                val res20 = CutoutFrameBaker.bakeVideoCutoutFrames(
+                    context = ctx,
+                    clipId = "clip_batch_20",
+                    uri = Uri.fromFile(vidFile),
+                    sourceOffsetSecs = 0f,
+                    clipDurationSecs = 30f / 30f,
+                    speedMultiplier = 1f,
+                    targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+                    actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                    anchorX = 0.5f,
+                    anchorY = 0.5f,
+                    feather = 0f,
+                    objectAdjust = 50f,
+                    signature = "sig_batch_20",
+                    isSessionValid = { true },
+                    onProgress = { done, _, _ -> reported20.add(done) },
+                    engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+                )
+                assertTrue("20-batch video bake must succeed: ${res20.errorMessage}", res20.success)
+                assertEquals(30, res20.bakedFrames)
+                assertEquals(listOf(0, 20, 30), reported20)
+
+                // Test batch size 30 -> single simultaneous 30-frame milestone jump 0 -> 30
+                CutoutFrameBaker.batchSizeOverrideForTest = 30
+                val reported30 = mutableListOf<Int>()
+                val res30 = CutoutFrameBaker.bakeVideoCutoutFrames(
+                    context = ctx,
+                    clipId = "clip_batch_30",
+                    uri = Uri.fromFile(vidFile),
+                    sourceOffsetSecs = 0f,
+                    clipDurationSecs = 30f / 30f,
+                    speedMultiplier = 1f,
+                    targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+                    actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                    anchorX = 0.5f,
+                    anchorY = 0.5f,
+                    feather = 0f,
+                    objectAdjust = 50f,
+                    signature = "sig_batch_30",
+                    isSessionValid = { true },
+                    onProgress = { done, _, _ -> reported30.add(done) },
+                    engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+                )
+                assertTrue("30-batch video bake must succeed: ${res30.errorMessage}", res30.success)
+                assertEquals(30, res30.bakedFrames)
+                assertEquals(listOf(0, 30), reported30)
+                val f29 = CutoutFrameBaker.loadBakedFrame(ctx, "clip_batch_30", "sig_batch_30", 29f / 30f, 0f, 30f)
+                assertNotNull("Frame 29 baked in simultaneous 30-frame batch must exist", f29)
+            } finally {
+                CutoutFrameBaker.batchSizeOverrideForTest = null
+                CutoutFrameBaker.forceKeyframeTrackingForTest = false
+            }
+        }
+    }
+
+    @Test
+    fun `custom mode tracks multiple sideways moving objects without re-prompting static frame 0 points`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            MediaPipeCutoutEngine.clearPreviewCaches()
+            CutoutSegmentationHelper.clearAspectRatioCache(null)
+            CutoutFrameBaker.clearAllCache(ctx)
+
+            val explicitPromptCalls = mutableListOf<Int>()
+            val backend = object : SyntheticSam2Backend() {
+                override fun decodeMask(
+                    feats0: FloatArray,
+                    feats1: FloatArray,
+                    feats2Cond: FloatArray,
+                    points: FloatArray,
+                    labels: IntArray,
+                    numPoints: Int,
+                    objectId: Int
+                ): Sam2DecodedMask {
+                    if (numPoints > 0 && labels[0] != -1) {
+                        explicitPromptCalls.add(objectId)
+                    }
+                    return super.decodeMask(feats0, feats1, feats2Cond, points, labels, numPoints, objectId)
+                }
+            }
+            installSyntheticSam2Hooks(backend = backend)
+
+            val w = 160
+            val h = 120
+            fun buildTwoMovingObjectsFrame(shiftXRatio: Float): Bitmap {
+                return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                    val c = Canvas(this)
+                    c.drawColor(Color.rgb(24, 30, 42))
+                    // Object 1: bright coral disc starts at x=0.22 and moves sideways right
+                    c.drawCircle((0.22f + shiftXRatio) * w, 0.50f * h, 16f, Paint().apply {
+                        color = Color.rgb(240, 75, 65)
+                        isAntiAlias = false
+                    })
+                    // Object 2: bright emerald disc starts at x=0.58 and moves sideways right
+                    c.drawCircle((0.58f + shiftXRatio) * w, 0.50f * h, 16f, Paint().apply {
+                        color = Color.rgb(45, 220, 110)
+                        isAntiAlias = false
+                    })
+                }
+            }
+
+            // 30fps clip where Frame 1 is at 0.0333s (previously triggered <= 0.04s static re-prompt bug!)
+            val vidFile = createDummyVideoFile(ctx, "moving_multi_custom_30fps.mp4")
+            registerSyntheticCutoutVideo(vidFile, width = w, height = h, fps = 30, frameCount = 6) { idx ->
+                buildTwoMovingObjectsFrame(idx * 0.06f)
+            }
+            val uri = Uri.fromFile(vidFile)
+
+            // Both custom objects tapped at Frame 0 (frameTimeSecs = 0f)
+            val customPts = listOf(
+                com.example.ui.screens.CutoutPromptPoint(id = "o1", objectId = 1, normX = 0.22f, normY = 0.50f, isPositive = true, frameTimeSecs = 0f),
+                com.example.ui.screens.CutoutPromptPoint(id = "o2", objectId = 2, normX = 0.58f, normY = 0.50f, isPositive = true, frameTimeSecs = 0f)
+            )
+
+            // 1. Live yellow highlight scrubbing from 0.0s -> 0.067s -> 0.133s must follow moved positions
+            CutoutSegmentationHelper.generateYellowHighlightPreview(
+                context = ctx,
+                uri = uri,
+                mediaType = "Video",
+                timestampSecs = 0.0f,
+                targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+                anchorX = 0.58f,
+                anchorY = 0.50f,
+                customPoints = customPts,
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            explicitPromptCalls.clear()
+            val previewMid = CutoutSegmentationHelper.generateYellowHighlightPreview(
+                context = ctx,
+                uri = uri,
+                mediaType = "Video",
+                timestampSecs = 4f / 30f,
+                targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+                anchorX = 0.58f,
+                anchorY = 0.50f,
+                customPoints = customPts,
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertNotNull("Scrubbed live preview must return highlight bitmap", previewMid)
+            assertTrue("Scrubbing forward at 30fps must NOT re-prompt static frame-0 coordinates (calls=$explicitPromptCalls)", explicitPromptCalls.isEmpty())
+            // At frame 4 (shift = 0.24): Obj1 is at x=0.46, Obj2 is at x=0.82; vacated x=0.22 must NOT stay highlighted
+            assertTrue("Moved Obj1 center in live preview must stay highlighted", Color.alpha(previewMid!!.getPixel((0.46f * w).toInt(), (0.50f * h).toInt())) > 0)
+            assertTrue("Moved Obj2 center in live preview must stay highlighted", Color.alpha(previewMid.getPixel((0.82f * w).toInt(), (0.50f * h).toInt())) > 0)
+            assertEquals("Vacated Frame-0 Obj1 spot must be unhighlighted in live preview", 0, Color.alpha(previewMid.getPixel((0.22f * w).toInt(), (0.50f * h).toInt())))
+
+            // 2. Full video bake with foreground-aware flow gating tracks BOTH moving objects and never re-prompts Frame 1
+            explicitPromptCalls.clear()
+            CutoutFrameBaker.forceKeyframeTrackingForTest = true
+            try {
+                val bakeRes = CutoutFrameBaker.bakeVideoCutoutFrames(
+                    context = ctx,
+                    clipId = "clip_multi_move",
+                    uri = uri,
+                    sourceOffsetSecs = 0f,
+                    clipDurationSecs = 6f / 30f,
+                    speedMultiplier = 1f,
+                    targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+                    actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                    anchorX = 0.58f,
+                    anchorY = 0.50f,
+                    feather = 0f,
+                    objectAdjust = 50f,
+                    customPoints = customPts,
+                    signature = "sig_multi_move",
+                    isSessionValid = { true },
+                    onProgress = { _, _, _ -> },
+                    engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+                )
+                assertTrue("Moving multi-object bake must succeed: ${bakeRes.errorMessage}", bakeRes.success)
+                assertEquals(6, bakeRes.bakedFrames)
+                // Only Frame 0 should have received explicit prompt for objId 1 & 2 (plus optional flow recovery on shifted coords, NOT static)
+                val bakedFrame4 = CutoutFrameBaker.loadBakedFrame(ctx, "clip_multi_move", "sig_multi_move", 4f / 30f, 0f, 30f)
+                assertNotNull("Baked Frame 4 must load", bakedFrame4)
+                assertTrue("Moved Obj1 at x=0.46 must be foreground on Frame 4", Color.alpha(bakedFrame4!!.getPixel((0.46f * w).toInt(), (0.50f * h).toInt())) >= 200)
+                assertTrue("Moved Obj2 at x=0.82 must be foreground on Frame 4", Color.alpha(bakedFrame4.getPixel((0.82f * w).toInt(), (0.50f * h).toInt())) >= 200)
+                assertEquals("Vacated Frame-0 Obj1 spot at x=0.22 must be transparent on Frame 4", 0, Color.alpha(bakedFrame4.getPixel((0.22f * w).toInt(), (0.50f * h).toInt())))
+                assertEquals("Vacated Frame-0 Obj2 spot at x=0.58 must be transparent on Frame 4", 0, Color.alpha(bakedFrame4.getPixel((0.58f * w).toInt(), (0.50f * h).toInt())))
+
+                // 3. Mid-video anchor frame (t=0.2s -> frame 2 on 10fps 5-frame video) tracks forward AND backward
+                val midVid = createDummyVideoFile(ctx, "moving_mid_anchor.mp4")
+                registerSyntheticCutoutVideo(midVid, width = w, height = h, fps = 10, frameCount = 5) { idx ->
+                    buildTwoMovingObjectsFrame(idx * 0.05f)
+                }
+                val midPts = listOf(
+                    com.example.ui.screens.CutoutPromptPoint(id = "m1", objectId = 1, normX = 0.32f, normY = 0.50f, isPositive = true, frameTimeSecs = 0.2f),
+                    com.example.ui.screens.CutoutPromptPoint(id = "m2", objectId = 2, normX = 0.68f, normY = 0.50f, isPositive = true, frameTimeSecs = 0.2f)
+                )
+                val midBake = CutoutFrameBaker.bakeVideoCutoutFrames(
+                    context = ctx,
+                    clipId = "clip_mid_anchor",
+                    uri = Uri.fromFile(midVid),
+                    sourceOffsetSecs = 0f,
+                    clipDurationSecs = 0.5f,
+                    speedMultiplier = 1f,
+                    targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+                    actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                    anchorX = 0.68f,
+                    anchorY = 0.50f,
+                    feather = 0f,
+                    objectAdjust = 50f,
+                    customPoints = midPts,
+                    signature = "sig_mid_anchor",
+                    isSessionValid = { true },
+                    onProgress = { _, _, _ -> },
+                    engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+                )
+                assertTrue("Mid-video anchor bake must succeed: ${midBake.errorMessage}", midBake.success)
+                assertEquals(5, midBake.bakedFrames)
+                val backFrame0 = CutoutFrameBaker.loadBakedFrame(ctx, "clip_mid_anchor", "sig_mid_anchor", 0.0f, 0f, 10f)
+                val fwdFrame4 = CutoutFrameBaker.loadBakedFrame(ctx, "clip_mid_anchor", "sig_mid_anchor", 0.4f, 0f, 10f)
+                assertNotNull("Backward-tracked Frame 0 must exist", backFrame0)
+                assertNotNull("Forward-tracked Frame 4 must exist", fwdFrame4)
+                assertTrue("Backward Frame 0 must track Obj1 at x=0.22", Color.alpha(backFrame0!!.getPixel((0.22f * w).toInt(), (0.50f * h).toInt())) >= 200)
+                assertTrue("Forward Frame 4 must track Obj2 at x=0.78", Color.alpha(fwdFrame4!!.getPixel((0.78f * w).toInt(), (0.50f * h).toInt())) >= 200)
+            } finally {
+                CutoutFrameBaker.forceKeyframeTrackingForTest = false
+            }
+        }
+    }
+
+    @Test
+    fun `canvas layer zoom corner and edge handles classify borders accurately and scale rotated layers cleanly`() {
+        // Layer box: left=100, top=100, right=300, bottom=300 (center 200,200)
+        assertEquals(
+            LayerZoomHandle.TOP_LEFT,
+            classifyLayerZoomHitTarget(105f, 106f, 100f, 100f, 300f, 300f, cornerSlopPx = 28f, edgeSlopPx = 18f)
+        )
+        assertEquals(
+            LayerZoomHandle.BOTTOM_RIGHT,
+            classifyLayerZoomHitTarget(296f, 294f, 100f, 100f, 300f, 300f, cornerSlopPx = 28f, edgeSlopPx = 18f)
+        )
+        assertEquals(
+            LayerZoomHandle.RIGHT_EDGE,
+            classifyLayerZoomHitTarget(298f, 200f, 100f, 100f, 300f, 300f, cornerSlopPx = 28f, edgeSlopPx = 18f)
+        )
+        assertEquals(
+            LayerZoomHandle.TOP_EDGE,
+            classifyLayerZoomHitTarget(200f, 104f, 100f, 100f, 300f, 300f, cornerSlopPx = 28f, edgeSlopPx = 18f)
+        )
+        // Interior stays null so 1-finger move & 2-finger pinch gestures pass straight through
+        assertEquals(
+            null,
+            classifyLayerZoomHitTarget(200f, 200f, 100f, 100f, 300f, 300f, cornerSlopPx = 28f, edgeSlopPx = 18f)
+        )
+
+        // Corner drag out doubles scale (from radius 100 -> 200)
+        val scaledCornerOut = computeLayerZoomScale(
+            handle = LayerZoomHandle.BOTTOM_RIGHT,
+            startScale = 1.0f,
+            layerCenterCanvasX = 200f,
+            layerCenterCanvasY = 200f,
+            drawRotationDeg = 0f,
+            startCanvasPos = Offset(270f, 270f),
+            curCanvasPos = Offset(340f, 340f)
+        )
+        assertEquals(2.0f, scaledCornerOut, 0.05f)
+
+        // Right edge drag out while rotated 45 deg
+        val scaledEdge45 = computeLayerZoomScale(
+            handle = LayerZoomHandle.RIGHT_EDGE,
+            startScale = 1.0f,
+            layerCenterCanvasX = 200f,
+            layerCenterCanvasY = 200f,
+            drawRotationDeg = 45f,
+            startCanvasPos = Offset(270.7f, 270.7f),
+            curCanvasPos = Offset(341.4f, 341.4f)
+        )
+        assertEquals(2.0f, scaledEdge45, 0.05f)
+
+        // Clamp upper & lower bounds
+        val clampedHigh = computeLayerZoomScale(
+            handle = LayerZoomHandle.RIGHT_EDGE,
+            startScale = 3.0f,
+            layerCenterCanvasX = 200f,
+            layerCenterCanvasY = 200f,
+            drawRotationDeg = 0f,
+            startCanvasPos = Offset(300f, 200f),
+            curCanvasPos = Offset(900f, 200f)
+        )
+        assertEquals(4.0f, clampedHigh, 0.01f)
+
+        val clampedLow = computeLayerZoomScale(
+            handle = LayerZoomHandle.TOP_EDGE,
+            startScale = 0.5f,
+            layerCenterCanvasX = 200f,
+            layerCenterCanvasY = 200f,
+            drawRotationDeg = 0f,
+            startCanvasPos = Offset(200f, 100f),
+            curCanvasPos = Offset(200f, 200f)
+        )
+        assertEquals(0.25f, clampedLow, 0.01f)
+    }
+
+    @Test
+    fun `smoothly moving 30-frame video uses optical-flow interframe batch skipping instead of SAM on every frame`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            MediaPipeCutoutEngine.clearPreviewCaches()
+            CutoutFrameBaker.clearAllCache(ctx)
+            val backend = SyntheticSam2Backend()
+            installSyntheticSam2Hooks(backend = backend)
+
+            val w = 128
+            val h = 128
+            // Smooth 30fps motion across 30 frames
+            val vidFile = createDummyVideoFile(ctx, "smooth_30f_flow.mp4")
+            registerSyntheticCutoutVideo(vidFile, width = w, height = h, fps = 30, frameCount = 30) { idx ->
+                val cx = (0.20f + idx * 0.012f) * w
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                    val c = Canvas(this)
+                    c.drawColor(Color.rgb(20, 26, 36))
+                    c.drawCircle(cx, 0.50f * h, 18f, Paint().apply {
+                        color = Color.rgb(235, 80, 65)
+                        isAntiAlias = false
+                    })
+                }
+            }
+
+            // 1. Verify flat-interior propagation in estimateBlockFlow handles uniform moving circles cleanly
+            val f0 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(20, 26, 36))
+                c.drawCircle(0.35f * w, 0.50f * h, 24f, Paint().apply { color = Color.rgb(235, 80, 65); isAntiAlias = false })
+            }
+            val f1 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(20, 26, 36))
+                c.drawCircle(0.38f * w, 0.50f * h, 24f, Paint().apply { color = Color.rgb(235, 80, 65); isAntiAlias = false })
+            }
+            val l0 = com.example.utils.CutoutOpticalFlowTracker.extractCompactLuma(f0)
+            val l1 = com.example.utils.CutoutOpticalFlowTracker.extractCompactLuma(f1)
+            val flow01 = com.example.utils.CutoutOpticalFlowTracker.estimateBlockFlow(l0, l1)
+            val centerBlockIdx = (flow01.blocksY / 2) * flow01.blocksX + ((0.38f * flow01.blocksX).toInt())
+            assertTrue("Interior block of moving flat object must inherit rightward motion (dx=${flow01.dxPerBlock[centerBlockIdx]})", flow01.dxPerBlock[centerBlockIdx] > 0.01f)
+
+            // 2. Verify 30-frame batch bake on smooth motion runs SAM only on keyframes (~3 vs 30) & completes 0 -> 30
+            backend.encodeImageCalls = 0
+            CutoutFrameBaker.forceKeyframeTrackingForTest = true
+            CutoutFrameBaker.batchSizeOverrideForTest = 30
+            val progressReports = mutableListOf<Int>()
+            try {
+                val customPts = listOf(
+                    CutoutPromptPoint(id = "p1", objectId = 1, normX = 0.20f, normY = 0.50f, isPositive = true, frameTimeSecs = 0f)
+                )
+                val res = CutoutFrameBaker.bakeVideoCutoutFrames(
+                    context = ctx,
+                    clipId = "clip_smooth_30f",
+                    uri = Uri.fromFile(vidFile),
+                    sourceOffsetSecs = 0f,
+                    clipDurationSecs = 30f / 30f,
+                    speedMultiplier = 1f,
+                    targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+                    actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                    anchorX = 0.20f,
+                    anchorY = 0.50f,
+                    feather = 0f,
+                    objectAdjust = 50f,
+                    customPoints = customPts,
+                    signature = "sig_smooth_30f",
+                    isSessionValid = { true },
+                    onProgress = { done, _, _ -> progressReports.add(done) },
+                    engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+                )
+                assertTrue("30-frame smooth motion bake must succeed: ${res.errorMessage}", res.success)
+                assertEquals(30, res.bakedFrames)
+                assertEquals(listOf(0, 30), progressReports)
+                assertTrue("30 frames with smooth motion should only invoke SAM encoder on keyframes (calls=${backend.encodeImageCalls})", backend.encodeImageCalls in 2..5)
+
+                // Verify frame 10 (flow-warped interframe) accurately tracks moved center at x = 0.20 + 10*0.012 = 0.32
+                val frame10 = CutoutFrameBaker.loadBakedFrame(ctx, "clip_smooth_30f", "sig_smooth_30f", 10f / 30f, 0f, 30f)
+                assertNotNull(frame10)
+                assertTrue("Optical-flow interframe 10 must keep moved object at x=0.32", Color.alpha(frame10!!.getPixel((0.32f * w).toInt(), (0.50f * h).toInt())) >= 200)
+                assertEquals("Vacated frame-0 center at x=0.10 must remain transparent on frame 10", 0, Color.alpha(frame10.getPixel((0.10f * w).toInt(), (0.50f * h).toInt())))
+            } finally {
+                CutoutFrameBaker.batchSizeOverrideForTest = null
+                CutoutFrameBaker.forceKeyframeTrackingForTest = false
+            }
+        }
+    }
+
+    @Test
+    fun `high-res photo yellow highlight renders at 1440px and 4K matte preserves 1px hair filaments`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            MediaPipeCutoutEngine.clearPreviewCaches()
+            CutoutSegmentationHelper.clearAspectRatioCache(null)
+            CutoutFrameBaker.clearAllCache(ctx)
+            installSyntheticSam2Hooks()
+
+            // Verify 4K/8K target dimensions and 1440px photo highlight preview constant
+            assertEquals(3840, com.example.utils.HighResCutoutMatting.PHOTO_CUTOUT_4K_LONG_EDGE)
+            assertEquals(1440, CutoutSegmentationHelper.MAX_PHOTO_HIGHLIGHT_PREVIEW_DIM)
+            val (t8kW, t8kH) = com.example.utils.HighResCutoutMatting.computeTarget4KDimensions(7680, 4320)
+            assertEquals(3840, t8kW)
+            assertEquals(2160, t8kH)
+
+            // 1. Verify high-res 1600x900 photo generates crisp 1440px yellow highlight (not 144p / 512px)
+            val hiPhoto = Bitmap.createBitmap(1600, 900, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(22, 34, 48))
+                c.drawCircle(800f, 450f, 220f, Paint().apply { color = Color.rgb(240, 190, 150) })
+            }
+            val photoFile = createDummyPhotoFile(ctx, "hi_res_8k_preview.png", hiPhoto)
+            val yellow = CutoutSegmentationHelper.generateYellowHighlightPreview(
+                context = ctx,
+                uri = Uri.fromFile(photoFile),
+                mediaType = "Photo",
+                timestampSecs = 0f,
+                targetMode = MediaPipeCutoutEngine.TARGET_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                maxPreviewDim = CutoutSegmentationHelper.MAX_PHOTO_HIGHLIGHT_PREVIEW_DIM,
+                cutoutEngine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+            )
+            assertNotNull("High-res yellow highlight must be generated", yellow)
+            assertTrue(
+                "High-res photo highlight must render >= 1280px wide instead of 512px (was ${yellow!!.width}x${yellow.height})",
+                yellow.width >= 1280
+            )
+
+            // 2. Verify 1px dark hair strands protruding from boundary into bright background keep alpha >= 160
+            val w = 128
+            val h = 128
+            val hairSrc = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(235, 240, 245)) // bright sky background
+                // Solid subject head/torso on left (x in 0..64)
+                c.drawRect(0f, 0f, 64f, h.toFloat(), Paint().apply {
+                    color = Color.rgb(28, 20, 18)
+                    isAntiAlias = false
+                })
+                // 1px dark hair strands extending out at y=40, y=64, y=88 across x=65..74
+                val hairPaint = Paint().apply {
+                    color = Color.rgb(28, 20, 18)
+                    strokeWidth = 1f
+                    isAntiAlias = false
+                }
+                c.drawLine(64f, 40f, 74f, 40f, hairPaint)
+                c.drawLine(64f, 64f, 74f, 64f, hairPaint)
+                c.drawLine(64f, 88f, 74f, 88f, hairPaint)
+            }
+            val mw = 32
+            val mh = 32
+            // Coarse 32x32 encoder grid blurs hair boundary (each cell = 4px)
+            val coarseProbs = FloatArray(mw * mh) { idx ->
+                val mx = idx % mw
+                when {
+                    mx <= 14 -> 0.99f
+                    mx <= 17 -> 0.35f // boundary fringe spanning 1px hair strands
+                    else -> 0.01f
+                }
+            }
+            val outMatte = com.example.utils.HighResCutoutMatting.buildSharp4KCutoutBitmap(
+                sourceBitmap = hairSrc,
+                rawProbs = coarseProbs,
+                maskW = mw,
+                maskH = mh,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                objectAdjust = 50f,
+                featherRadius = 0f,
+                targetLongSide = 128
+            )
+            // Pixel on 1px hair strand at (68, 64) must remain clearly opaque, while sky at (68, 52) is cleared
+            val strandAlpha = Color.alpha(outMatte.getPixel(68, 64))
+            val skyAlpha = Color.alpha(outMatte.getPixel(68, 52))
+            assertTrue("1px hair strand at (68, 64) must remain sharp and visible (alpha=$strandAlpha)", strandAlpha >= 150)
+            assertTrue("Bright sky right next to 1px strand at (68, 52) must be cut cleanly (alpha=$skyAlpha)", skyAlpha <= 25)
+        }
+    }
+
+    @Test
+    fun `multi-scale ROI crop refinement runs zoomed SAM pass for compact subjects in high-res photos`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            MediaPipeCutoutEngine.clearPreviewCaches()
+            CutoutSegmentationHelper.clearAspectRatioCache(null)
+            CutoutFrameBaker.clearAllCache(ctx)
+            val backend = SyntheticSam2Backend()
+            installSyntheticSam2Hooks(backend = backend)
+
+            // Compact subject (~14% of canvas) inside a 1400x1050 photo -> triggers Pass 2 ROI zoom pass
+            val hiRes = Bitmap.createBitmap(1400, 1050, Bitmap.Config.ARGB_8888).apply {
+                val c = Canvas(this)
+                c.drawColor(Color.rgb(20, 28, 40))
+                c.drawCircle(700f, 525f, 110f, Paint().apply { color = Color.rgb(245, 90, 75) })
+            }
+            val customPts = listOf(
+                CutoutPromptPoint(id = "c1", objectId = 1, normX = 0.5f, normY = 0.5f, isPositive = true)
+            )
+            backend.encodeImageCalls = 0
+            val res4k = MediaPipeCutoutEngine.segmentAndApply4KCutout(
+                context = ctx,
+                sourceBitmap = hiRes,
+                targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                customPoints = customPts,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1,
+                stableSourceKey = "roi_test_1400|-1"
+            )
+            assertNotNull("ROI-refined 4K photo cutout bitmap must succeed", res4k.bitmap)
+            assertEquals(3840, res4k.bitmap!!.width)
+            assertTrue(
+                "High-res compact subject must run Pass 1 global + Pass 2 zoomed ROI encode (calls=${backend.encodeImageCalls})",
+                backend.encodeImageCalls == 2
+            )
+
+            // Re-running with different feather slider hits cached ROI decoded logits without re-encoding
+            backend.encodeImageCalls = 0
+            val resFeather = MediaPipeCutoutEngine.segmentAndApply4KCutout(
+                context = ctx,
+                sourceBitmap = hiRes,
+                targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+                actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                anchorX = 0.5f,
+                anchorY = 0.5f,
+                featherRadius = 6f,
+                customPoints = customPts,
+                engine = MediaPipeCutoutEngine.ENGINE_SAM3_1,
+                stableSourceKey = "roi_test_1400|-1"
+            )
+            assertNotNull(resFeather.bitmap)
+            assertEquals("Cached ROI mask must avoid re-running SAM encoder on slider tweak", 0, backend.encodeImageCalls)
+        }
+    }
+
+    @Test
+    fun `halo block motion jitter up to 10 percent does not disable 30-frame optical-flow skipping`() {
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            MediaPipeCutoutEngine.clearPreviewCaches()
+            CutoutFrameBaker.clearAllCache(ctx)
+            val backend = SyntheticSam2Backend()
+            installSyntheticSam2Hooks(backend = backend)
+
+            val w = 128
+            val h = 128
+            // Smooth moving object + subtle flickering highlight speck on object edge (triggers max block shift > 0.045 on 1 halo block while mean stays smooth)
+            val vidFile = createDummyVideoFile(ctx, "jitter_halo_30f.mp4")
+            registerSyntheticCutoutVideo(vidFile, width = w, height = h, fps = 30, frameCount = 30) { idx ->
+                val cx = (0.30f + idx * 0.008f) * w
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                    val c = Canvas(this)
+                    c.drawColor(Color.rgb(20, 26, 36))
+                    c.drawCircle(cx, 0.50f * h, 20f, Paint().apply {
+                        color = Color.rgb(235, 85, 70)
+                        isAntiAlias = false
+                    })
+                    // Alternating tiny edge glint inside halo block
+                    val glintOffset = if (idx % 2 == 0) -6f else 6f
+                    c.drawCircle(cx + glintOffset, 0.35f * h, 3f, Paint().apply {
+                        color = Color.rgb(255, 250, 210)
+                        isAntiAlias = false
+                    })
+                }
+            }
+
+            backend.encodeImageCalls = 0
+            CutoutFrameBaker.forceKeyframeTrackingForTest = true
+            CutoutFrameBaker.batchSizeOverrideForTest = 30
+            try {
+                val customPts = listOf(
+                    CutoutPromptPoint(id = "j1", objectId = 1, normX = 0.30f, normY = 0.50f, isPositive = true, frameTimeSecs = 0f)
+                )
+                val res = CutoutFrameBaker.bakeVideoCutoutFrames(
+                    context = ctx,
+                    clipId = "clip_jitter_30f",
+                    uri = Uri.fromFile(vidFile),
+                    sourceOffsetSecs = 0f,
+                    clipDurationSecs = 30f / 30f,
+                    speedMultiplier = 1f,
+                    targetMode = MediaPipeCutoutEngine.TARGET_CUSTOM,
+                    actionMode = MediaPipeCutoutEngine.ACTION_KEEP_OBJECT,
+                    anchorX = 0.30f,
+                    anchorY = 0.50f,
+                    feather = 0f,
+                    objectAdjust = 50f,
+                    customPoints = customPts,
+                    signature = "sig_jitter_30f",
+                    isSessionValid = { true },
+                    onProgress = { _, _, _ -> },
+                    engine = MediaPipeCutoutEngine.ENGINE_SAM3_1
+                )
+                assertTrue("Jitter-tolerant 30-frame bake must succeed: ${res.errorMessage}", res.success)
+                assertEquals(30, res.bakedFrames)
+                assertTrue(
+                    "Edge glint jitter must still skip inter-frames via optical flow (calls=${backend.encodeImageCalls})",
+                    backend.encodeImageCalls in 2..5
+                )
+            } finally {
+                CutoutFrameBaker.batchSizeOverrideForTest = null
+                CutoutFrameBaker.forceKeyframeTrackingForTest = false
+            }
+        }
     }
 }

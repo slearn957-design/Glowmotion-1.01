@@ -84,16 +84,18 @@ data class TimelineClip(
     var chromaKeyFeather: Float = 15f,
     var chromaKeySpill: Float = 20f,
     var aiCutoutEnabled: Boolean = false,
-    var aiCutoutFeather: Float = 10f,
+    var aiCutoutFeather: Float = 0f,
     var aiCutoutObjectAdjust: Float = 50f,
     var aiCutoutTargetMode: String = "Object", // "Object", "Body", "Custom"
     var aiCutoutActionMode: String = "KEEP_OBJECT", // "KEEP_OBJECT", "REMOVE_OBJECT"
+    var aiCutoutEngine: String = "SAM_3_1", // "SAM_3_1", "MEDIAPIPE"
     var aiCutoutAnchorX: Float = 0.5f,
     var aiCutoutAnchorY: Float = 0.5f,
     var aiCutoutCustomPoints: List<CutoutPromptPoint> = emptyList(),
     var blendMode: String = "Normal",
     var textFontStyle: String = "SansSerif",
-    var isHidden: Boolean = false
+    var isHidden: Boolean = false,
+    var colorAdjust: com.example.utils.ColorAdjustParams = com.example.utils.ColorAdjustParams()
 )
 
 /**

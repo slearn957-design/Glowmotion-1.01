@@ -15,7 +15,15 @@ import com.example.ui.screens.enhancePcmSamples
 import com.example.ui.screens.formatCuesAsSrt
 import com.example.ui.screens.parseTemplatePresetCode
 import com.example.utils.CutoutSegmentationHelper
+import com.example.utils.MediaPipeCutoutEngine
+import com.example.utils.OnDeviceObjectProposalHelper
 import com.example.utils.ProjectPersistenceManager
+import com.example.utils.Sam2Backend
+import com.example.utils.Sam2DecodedMask
+import com.example.utils.Sam2OnnxEngine
+import com.example.utils.Sam2PromptGroup
+import com.example.utils.Sam2PromptPoint
+import com.example.utils.Sam2VisionFeatures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -177,13 +185,15 @@ class GlowmationDay2RepairTest {
         state.setActiveLayerChromaSpill(75f)
         state.setActiveLayerChromaCustomColor(ComposeColor(0xFF00AAFF))
 
-        assertTrue(ovClip.aiCutoutEnabled)
-        assertEquals(22f, ovClip.aiCutoutFeather, 0.01f)
-        assertTrue(ovClip.chromaKeyEnabled)
-        assertEquals(75f, ovClip.chromaKeySpill, 0.01f)
-        assertFalse("Main clip must NOT inherit overlay cutout", mainClip.aiCutoutEnabled)
-        assertFalse("Main clip must NOT inherit overlay chroma key", mainClip.chromaKeyEnabled)
-        assertEquals(15f, mainClip.chromaKeySpill, 0.01f)
+        val updatedOv = state.overlayClips.first()
+        val updatedMain = state.mainClips.first()
+        assertTrue(updatedOv.aiCutoutEnabled)
+        assertEquals(22f, updatedOv.aiCutoutFeather, 0.01f)
+        assertTrue(updatedOv.chromaKeyEnabled)
+        assertEquals(75f, updatedOv.chromaKeySpill, 0.01f)
+        assertFalse("Main clip must NOT inherit overlay cutout", updatedMain.aiCutoutEnabled)
+        assertFalse("Main clip must NOT inherit overlay chroma key", updatedMain.chromaKeyEnabled)
+        assertEquals(15f, updatedMain.chromaKeySpill, 0.01f)
 
         // Switching to Main and opening Cutout restores mainClip's own values cleanly
         state.selectedTrackType = "main"
@@ -248,9 +258,77 @@ class GlowmationDay2RepairTest {
         // Bright centered foreground box
         canvas.drawRect(18f, 15f, 42f, 42f, Paint().apply { color = Color.rgb(220, 140, 120) })
 
-        val cutout = CutoutSegmentationHelper.generateSubjectCutoutBitmapSync(bmp, featherRadius = 2f)
-        assertEquals("Background corner must be transparent", 0, Color.alpha(cutout.getPixel(2, 2)))
-        assertTrue("Centered subject pixel must remain opaque", Color.alpha(cutout.getPixel(30, 28)) > 200)
+        val sz = 512
+        val mockBackend = object : Sam2Backend {
+            override val imageSize: Int = sz
+            override val memoryFrames: Int = 7
+            override val memoryTemporalPosEnc: Array<FloatArray> = Array(7) { FloatArray(64) }
+            override fun encodeImage(bitmap: Bitmap): Sam2VisionFeatures {
+                val scaled = Bitmap.createScaledBitmap(bitmap, sz, sz, true)
+                val feats0 = FloatArray(sz * sz * 3)
+                val px = IntArray(sz * sz)
+                scaled.getPixels(px, 0, sz, 0, 0, sz, sz)
+                for (i in px.indices) {
+                    feats0[i * 3] = Color.red(px[i]).toFloat()
+                    feats0[i * 3 + 1] = Color.green(px[i]).toFloat()
+                    feats0[i * 3 + 2] = Color.blue(px[i]).toFloat()
+                }
+                if (scaled !== bitmap) scaled.recycle()
+                return Sam2VisionFeatures(bitmap.width, bitmap.height, feats0, FloatArray(1024 * 64), FloatArray(1024 * 256), FloatArray(1024 * 256), FloatArray(1024 * 256))
+            }
+            override fun decodeMask(
+                feats0: FloatArray,
+                feats1: FloatArray,
+                feats2Cond: FloatArray,
+                points: FloatArray,
+                labels: IntArray,
+                numPoints: Int,
+                objectId: Int
+            ): Sam2DecodedMask {
+                val mask = FloatArray(sz * sz)
+                for (y in 0 until sz) {
+                    for (x in 0 until sz) {
+                        val off = (y * sz + x) * 3
+                        val isFg = feats0[off] > 120f
+                        mask[y * sz + x] = if (isFg) 4.0f else -4.0f
+                    }
+                }
+                return Sam2DecodedMask(objectId, FloatArray(256 * 256), mask, 0.95f, 3.5f, FloatArray(256))
+            }
+            override fun encodeMemory(feats2: FloatArray, highResMask512: FloatArray, objectScoreLogit: Float, binarize: Float) =
+                FloatArray(1024 * 64) to FloatArray(1024 * 64)
+            override fun attendMemory(currentVisionFeatures: FloatArray, currentVisionPos: FloatArray, memory: FloatArray, memoryPos: FloatArray) =
+                currentVisionFeatures
+            override fun encodePointerTemporalPos(normalizedDiffs16: FloatArray) = FloatArray(16 * 256)
+            override fun close() {}
+        }
+
+        val prevFactory = Sam2OnnxEngine.testBackendFactory
+        val prevPropFactory = OnDeviceObjectProposalHelper.testSessionFactory
+        Sam2OnnxEngine.testBackendFactory = { mockBackend }
+        OnDeviceObjectProposalHelper.testSessionFactory = {
+            object : OnDeviceObjectProposalHelper.ProposalSession {
+                override fun proposeObjectMode(bitmap: Bitmap, anchorX: Float, anchorY: Float) =
+                    listOf(Sam2PromptGroup(1, listOf(Sam2PromptPoint(1, anchorX, anchorY, true))))
+                override fun proposeBodyMode(bitmap: Bitmap, anchorX: Float, anchorY: Float, previousPersonCentroids: Map<Int, Pair<Float, Float>>) =
+                    listOf(Sam2PromptGroup(1, listOf(Sam2PromptPoint(1, anchorX, anchorY, true)))) to mapOf(1 to (anchorX to anchorY))
+                override fun close() {}
+            }
+        }
+        MediaPipeCutoutEngine.clearPreviewCaches()
+        try {
+            val cutout = CutoutSegmentationHelper.generateSubjectCutoutBitmapSync(
+                bmp,
+                featherRadius = 2f,
+                context = RuntimeEnvironment.getApplication()
+            )
+            assertEquals("Background corner must be transparent", 0, Color.alpha(cutout.getPixel(2, 2)))
+            assertTrue("Centered subject pixel must remain opaque", Color.alpha(cutout.getPixel(30, 28)) > 200)
+        } finally {
+            Sam2OnnxEngine.testBackendFactory = prevFactory
+            OnDeviceObjectProposalHelper.testSessionFactory = prevPropFactory
+            MediaPipeCutoutEngine.clearPreviewCaches()
+        }
     }
 
     // =========================================================================

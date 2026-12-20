@@ -199,16 +199,19 @@ class SamuraiKalmanFilter {
             )
         }
 
-        fun computeMaskBoundingBox(logits: FloatArray, side: Int): FloatArray? {
+        fun computeMaskBoundingBox(logits: FloatArray, side: Int, stride: Int = 1): FloatArray? {
             if (side <= 0 || logits.size < side * side) return null
+            val step = stride.coerceAtLeast(1)
             var minX = side
             var minY = side
             var maxX = -1
             var maxY = -1
             var fgCount = 0
-            for (y in 0 until side) {
+            var y = 0
+            while (y < side) {
                 val row = y * side
-                for (x in 0 until side) {
+                var x = 0
+                while (x < side) {
                     if (logits[row + x] > 0f) {
                         fgCount++
                         if (x < minX) minX = x
@@ -216,15 +219,18 @@ class SamuraiKalmanFilter {
                         if (y < minY) minY = y
                         if (y > maxY) maxY = y
                     }
+                    x += step
                 }
+                y += step
             }
-            if (fgCount < 6 || maxX < minX || maxY < minY) return null
+            val minFgNeeded = if (step == 1) 6 else 1
+            if (fgCount < minFgNeeded || maxX < minX || maxY < minY) return null
             val denom = (side - 1).coerceAtLeast(1).toFloat()
             return floatArrayOf(
                 minX / denom,
                 minY / denom,
-                maxX / denom,
-                maxY / denom
+                min(side - 1, maxX + step - 1) / denom,
+                min(side - 1, maxY + step - 1) / denom
             )
         }
 

@@ -7,6 +7,7 @@ import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,19 +26,20 @@ import java.util.zip.GZIPInputStream
 
 /**
  * Manages one-time installation, SHA-256 checksum verification, version management,
- * resumable download/retry, and cleanup for Glowmotion's offline EfficientTAM-Ti 512
- * (EdgeTAM/SAM 2 family lightweight video tracking) ONNX models and on-device MediaPipe
- * proposal detectors in app-private storage: `<filesDir>/ai_models/`.
+ * resumable download/retry, and cleanup for Glowmotion's offline SAM 3.1 (EfficientTAM-Ti 512)
+ * ONNX models and on-device MediaPipe detectors in app-private storage: `<filesDir>/ai_models/`.
  *
- * Inference MUST NOT start until [areAllModelsVerified] returns true.
+ * Inference MUST NOT start until [areAllModelsVerified] or [areBodyModelsVerified] returns true.
  */
 object Sam2ModelManager {
 
     private const val TAG = "Sam2ModelManager"
-    const val MANIFEST_VERSION = "efficienttam_ti_512_fp32_v8"
+    const val MANIFEST_VERSION = "efficienttam_ti_512_fp32_v9"
+    private const val BODY_MANIFEST_VERSION = "sam3_detectors_v2"
     private const val AI_MODELS_DIR = "ai_models"
     private const val ASSET_MODELS_DIR = "ai_models"
     private const val VERSION_FILE_NAME = ".manifest_version"
+    private const val BODY_VERSION_FILE_NAME = ".body_manifest_version"
 
     data class ModelArtifactSpec(
         val id: String,
@@ -132,14 +134,6 @@ object Sam2ModelManager {
             downloadUrl = "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite",
             expectedBytes = 7_254_339L,
             expectedSha256 = "4b59100025bea1235a84c1038879a6cccc9f6c49f5e41144e91e74d99e780993",
-            requiredForVideoTracking = false
-        ),
-        ModelArtifactSpec(
-            id = "selfie_multiclass",
-            relativePath = "detectors/selfie_multiclass_256x256.tflite",
-            downloadUrl = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite",
-            expectedBytes = 16_371_837L,
-            expectedSha256 = "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0",
             requiredForVideoTracking = false
         )
     )
@@ -244,7 +238,7 @@ object Sam2ModelManager {
     }
 
     /**
-     * Fast readiness gate checked before any SAM 2.1 inference or video tracking starts.
+     * Fast readiness gate checked before any SAM 3.1 inference or video tracking starts.
      */
     fun areAllModelsVerified(context: Context): Boolean {
         val root = modelsRootDir(context)
@@ -267,6 +261,8 @@ object Sam2ModelManager {
         verifiedCacheKey = if (allOk) cacheKey else null
         return allOk
     }
+
+    fun areBodyModelsVerified(context: Context): Boolean = areAllModelsVerified(context)
 
     fun invalidateVerifiedCache() {
         verifiedCacheKey = null
@@ -302,7 +298,7 @@ object Sam2ModelManager {
         }.toSet()
         root.walkTopDown().filter { it.isFile }.forEach { f ->
             val rel = f.relativeTo(root).path.replace(File.separatorChar, '/')
-            if (rel != VERSION_FILE_NAME && rel !in validRelPaths) {
+            if (rel != VERSION_FILE_NAME && rel != BODY_VERSION_FILE_NAME && rel !in validRelPaths) {
                 runCatching { f.delete() }
             }
         }
@@ -340,7 +336,7 @@ object Sam2ModelManager {
         }.getOrNull()
     }
 
-    private fun tryInstallFromBundledAsset(
+    private suspend fun tryInstallFromBundledAsset(
         context: Context,
         root: File,
         spec: ModelArtifactSpec,
@@ -364,6 +360,7 @@ object Sam2ModelManager {
             input.use { src ->
                 FileOutputStream(part, false).use { fos ->
                     while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val read = src.read(buf)
                         if (read <= 0) break
                         fos.write(buf, 0, read)
@@ -406,6 +403,9 @@ object Sam2ModelManager {
                 part.delete()
                 false
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            runCatching { part.delete() }
+            throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "Bundled asset extraction failed for ${spec.id}: ${t.message}")
             runCatching { part.delete() }
@@ -426,7 +426,22 @@ object Sam2ModelManager {
     }
 
     /**
-     * Ensures all SAM 2.1 ONNX & detector components exist in `filesDir/ai_models/`.
+     * Installs all SAM 3.1 ONNX & object proposal models so every cutout mode runs on SAM 3.1.
+     */
+    suspend fun ensureBodyModelsInstalled(
+        context: Context,
+        onStatusUpdate: ((InstallState) -> Unit)? = null
+    ): InstallState = ensureModelsInstalled(context, onStatusUpdate)
+
+    suspend fun ensureModelsInstalledForEngine(
+        context: Context,
+        targetMode: String,
+        engine: String? = null,
+        onStatusUpdate: ((InstallState) -> Unit)? = null
+    ): InstallState = ensureModelsInstalled(context, onStatusUpdate)
+
+    /**
+     * Ensures all SAM 3.1 ONNX & detector components exist in `filesDir/ai_models/`.
      * Prefers bundled offline APK assets (`assets/ai_models/`) with zero network access,
      * falling back to resumable HTTP Range download only when an asset is not bundled.
      */
@@ -434,7 +449,24 @@ object Sam2ModelManager {
         context: Context,
         onStatusUpdate: ((InstallState) -> Unit)? = null
     ): InstallState = installMutex.withLock {
-        withContext(Dispatchers.IO) {
+        installSpecsLocked(
+            context = context,
+            specs = activeArtifacts(),
+            alreadyVerifiedCheck = { areAllModelsVerified(context) },
+            writeFullManifest = true,
+            writeBodyManifest = true,
+            onStatusUpdate = onStatusUpdate
+        )
+    }
+
+    private suspend fun installSpecsLocked(
+        context: Context,
+        specs: List<ModelArtifactSpec>,
+        alreadyVerifiedCheck: () -> Boolean,
+        writeFullManifest: Boolean,
+        writeBodyManifest: Boolean,
+        onStatusUpdate: ((InstallState) -> Unit)? = null
+    ): InstallState = withContext(Dispatchers.IO) {
             fun emit(s: InstallState) {
                 _installState.value = s
                 onStatusUpdate?.invoke(s)
@@ -446,8 +478,7 @@ object Sam2ModelManager {
             val root = modelsRootDir(context)
             if (!root.exists()) root.mkdirs()
 
-            val specs = activeArtifacts()
-            if (areAllModelsVerified(context)) {
+            if (alreadyVerifiedCheck()) {
                 val totalDisk = specs.sumOf { File(root, it.relativePath).length() }
                 val ready = InstallState.Ready(totalDisk)
                 emit(ready)
@@ -594,12 +625,16 @@ object Sam2ModelManager {
                 }
             }
 
-            // All components verified; write manifest version stamp
-            File(root, VERSION_FILE_NAME).writeText(MANIFEST_VERSION)
+            // Required components verified; write stamp(s)
+            if (writeFullManifest) {
+                File(root, VERSION_FILE_NAME).writeText(MANIFEST_VERSION)
+            }
+            if (writeBodyManifest) {
+                File(root, BODY_VERSION_FILE_NAME).writeText(BODY_MANIFEST_VERSION)
+            }
             val totalDisk = specs.sumOf { File(root, it.relativePath).length() }
             val ready = InstallState.Ready(totalDisk)
             emit(ready)
             return@withContext ready
         }
-    }
 }

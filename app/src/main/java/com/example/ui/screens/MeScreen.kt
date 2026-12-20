@@ -1,22 +1,31 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Help
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
@@ -28,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.example.R
 import com.example.ui.theme.*
+import com.example.utils.Media3VideoExporter
 import com.example.utils.ProjectPersistenceManager
 import com.example.utils.SavedEffectPreset
 import kotlinx.coroutines.Dispatchers
@@ -53,11 +64,64 @@ private data class ExportedAssetItem(
     val localFile: File?
 )
 
+private fun resolveAssetMimeType(name: String, fallbackMime: String? = null): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "mp4", "m4v" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "heic", "heif" -> "image/heic"
+        "wav" -> "audio/wav"
+        "mp3" -> "audio/mpeg"
+        "m4a", "aac" -> "audio/mp4"
+        "ogg", "opus" -> "audio/ogg"
+        "flac" -> "audio/flac"
+        "srt", "txt" -> "text/plain"
+        else -> fallbackMime?.takeIf { it.isNotBlank() } ?: "*/*"
+    }
+}
+
 private fun scanSavedExports(context: Context): List<ExportedAssetItem> {
     val results = mutableListOf<ExportedAssetItem>()
     val seenNames = mutableSetOf<String>()
 
-    // 1. Scan MediaStore Movies for Glowmation exports
+    // 1. Scan internal/external app export folders recursively (videos, images, AI audio, generated art, subtitles)
+    val dirsToScan = listOfNotNull(
+        context.getExternalFilesDir(Environment.DIRECTORY_MOVIES),
+        context.getExternalFilesDir(Environment.DIRECTORY_PICTURES),
+        File(context.filesDir, "glowmation_exports"),
+        File(context.filesDir, "ai_assets")
+    )
+    for (dir in dirsToScan) {
+        if (!dir.exists() || !dir.isDirectory) continue
+        dir.walkTopDown().maxDepth(4).forEach { f ->
+            if (f.isFile && f.length() > 0L && seenNames.add(f.name.lowercase())) {
+                val mime = resolveAssetMimeType(f.name)
+                val uri = try {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                } catch (_: Exception) {
+                    Uri.fromFile(f)
+                }
+                results.add(
+                    ExportedAssetItem(
+                        id = f.absolutePath,
+                        name = f.name,
+                        sizeBytes = f.length(),
+                        modifiedMs = f.lastModified(),
+                        mimeType = mime,
+                        contentUri = uri,
+                        localFile = f
+                    )
+                )
+            }
+        }
+    }
+
+    // 2. Scan MediaStore Movies for public Glowmation video exports
     try {
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
@@ -83,15 +147,16 @@ private fun scanSavedExports(context: Context): List<ExportedAssetItem> {
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
                 val name = cursor.getString(nameCol) ?: "Glowmation_${id}.mp4"
+                if (!seenNames.add(name.lowercase())) continue
                 val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
-                seenNames.add(name)
+                val mime = resolveAssetMimeType(name, cursor.getString(mimeCol))
                 results.add(
                     ExportedAssetItem(
-                        id = "ms_$id",
+                        id = "ms_vid_$id",
                         name = name,
                         sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L),
                         modifiedMs = cursor.getLong(dateCol) * 1000L,
-                        mimeType = cursor.getString(mimeCol) ?: "video/mp4",
+                        mimeType = mime,
                         contentUri = uri,
                         localFile = null
                     )
@@ -100,44 +165,126 @@ private fun scanSavedExports(context: Context): List<ExportedAssetItem> {
         }
     } catch (_: Exception) { }
 
-    // 2. Scan internal/external app export folders (videos, AI audio, generated art, subtitles)
-    val dirsToScan = listOfNotNull(
-        context.getExternalFilesDir(Environment.DIRECTORY_MOVIES),
-        File(context.filesDir, "glowmation_exports"),
-        File(context.filesDir, "ai_assets")
-    )
-    for (dir in dirsToScan) {
-        if (!dir.exists() || !dir.isDirectory) continue
-        dir.listFiles()?.forEach { f ->
-            if (f.isFile && f.length() > 0L && !seenNames.contains(f.name)) {
-                val ext = f.extension.lowercase()
-                val mime = when (ext) {
-                    "mp4", "mov" -> "video/mp4"
-                    "wav", "mp3", "m4a" -> "audio/*"
-                    "png", "jpg", "jpeg" -> "image/*"
-                    "srt" -> "text/plain"
-                    else -> "*/*"
-                }
-                val uri = try {
-                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
-                } catch (_: Exception) {
-                    null
-                }
+    // 3. Scan MediaStore Pictures for saved PNG frames, artwork & enhanced photos
+    try {
+        val imgProjection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.DATE_MODIFIED,
+            MediaStore.Images.Media.MIME_TYPE
+        )
+        val imgSelection = "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?"
+        val imgArgs = arrayOf("%Glowmation%", "Frame_%")
+        context.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            imgProjection,
+            imgSelection,
+            imgArgs,
+            "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
+            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val name = cursor.getString(nameCol) ?: "Glowmation_${id}.png"
+                if (!seenNames.add(name.lowercase())) continue
+                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                val mime = resolveAssetMimeType(name, cursor.getString(mimeCol))
                 results.add(
                     ExportedAssetItem(
-                        id = f.absolutePath,
-                        name = f.name,
-                        sizeBytes = f.length(),
-                        modifiedMs = f.lastModified(),
+                        id = "ms_img_$id",
+                        name = name,
+                        sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L),
+                        modifiedMs = cursor.getLong(dateCol) * 1000L,
                         mimeType = mime,
                         contentUri = uri,
-                        localFile = f
+                        localFile = null
                     )
                 )
             }
         }
-    }
+    } catch (_: Exception) { }
+
     return results.sortedByDescending { it.modifiedMs }
+}
+
+private fun readAssetText(context: Context, item: ExportedAssetItem): String? {
+    item.localFile?.takeIf { it.exists() }?.let { file ->
+        return try {
+            file.readText().removePrefix("\uFEFF")
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val uri = item.contentUri ?: return null
+    return try {
+        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().removePrefix("\uFEFF") }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private suspend fun buildEditableProjectFromExport(
+    context: Context,
+    item: ExportedAssetItem
+): Pair<String, Pair<String, String?>>? = withContext(Dispatchers.IO) {
+    val ext = item.name.substringAfterLast('.', "").lowercase()
+    val projectBase = item.name.substringBeforeLast('.').ifBlank { item.name }
+    if (ext == "srt" || item.mimeType.startsWith("text/")) {
+        val text = readAssetText(context, item)?.takeIf { it.isNotBlank() } ?: return@withContext null
+        val cues = ProjectPersistenceManager.parseSrtTextToCues(text)
+        if (cues.isEmpty()) return@withContext null
+        val (pid, ratio) = ProjectPersistenceManager.createProjectFromAsset(
+            context = context,
+            projectName = projectBase,
+            cues = cues
+        )
+        return@withContext pid to (ratio to "Text")
+    }
+
+    val uri = item.localFile?.takeIf { it.exists() }?.let { Uri.fromFile(it) } ?: item.contentUri ?: return@withContext null
+    if (item.mimeType.startsWith("audio/")) {
+        val valRes = ProjectPersistenceManager.validateAudioUri(context, uri, item.name)
+        val dur = if (valRes.isValid) valRes.durationSecs.coerceAtLeast(0.5f) else 5.0f
+        val (pid, ratio) = ProjectPersistenceManager.createProjectFromAsset(
+            context = context,
+            projectName = projectBase,
+            audioUri = uri,
+            audioName = item.name,
+            audioDurationSecs = dur
+        )
+        return@withContext pid to (ratio to "Sound")
+    }
+
+    val visualVal = ProjectPersistenceManager.validateVisualMediaUri(context, uri, item.name)
+    if (visualVal.mediaType == "Photo" || item.mimeType.startsWith("image/")) {
+        val (pid, ratio) = ProjectPersistenceManager.createProjectFromAsset(
+            context = context,
+            projectName = projectBase,
+            mainUri = uri,
+            mainType = "Photo",
+            mainName = item.name,
+            mainDurationSecs = 5.0f
+        )
+        return@withContext pid to (ratio to null)
+    }
+
+    val metaDur = (Media3VideoExporter.extractVideoMetadata(context, uri).durationMs / 1000f)
+        .takeIf { it > 0.2f }
+        ?: visualVal.durationSecs
+    val (pid, ratio) = ProjectPersistenceManager.createProjectFromAsset(
+        context = context,
+        projectName = projectBase,
+        mainUri = uri,
+        mainType = "Video",
+        mainName = item.name,
+        mainDurationSecs = metaDur.coerceAtLeast(1.0f)
+    )
+    pid to (ratio to null)
 }
 
 private fun formatBytesCompact(bytes: Long): String {
@@ -152,7 +299,8 @@ private fun formatBytesCompact(bytes: Long): String {
 @Composable
 fun MeScreen(
     refreshTrigger: Int = 0,
-    onOpenPresetInEditor: (presetId: String, ratio: String) -> Unit = { _, _ -> }
+    onOpenPresetInEditor: (presetId: String, ratio: String) -> Unit = { _, _ -> },
+    onOpenAssetProjectInEditor: (projectId: String, ratio: String, initialTool: String?) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -167,6 +315,59 @@ fun MeScreen(
     var showPresetsSheet by remember { mutableStateOf(false) }
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showHelpSheet by remember { mutableStateOf(false) }
+    var activeTextPreview by remember { mutableStateOf<Triple<ExportedAssetItem, String, Int>?>(null) }
+
+    fun openExportInEditor(item: ExportedAssetItem) {
+        scope.launch {
+            val built = buildEditableProjectFromExport(context, item)
+            if (built != null) {
+                showDownloadsSheet = false
+                activeTextPreview = null
+                onOpenAssetProjectInEditor(built.first, built.second.first, built.second.second)
+            } else {
+                Toast.makeText(context, "Unable to open ${item.name} in editor", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun openExportItem(item: ExportedAssetItem) {
+        val ext = item.name.substringAfterLast('.', "").lowercase()
+        if (ext == "srt" || item.mimeType.startsWith("text/")) {
+            scope.launch {
+                val text = withContext(Dispatchers.IO) { readAssetText(context, item) }
+                if (!text.isNullOrBlank()) {
+                    val cueCount = ProjectPersistenceManager.parseSrtTextToCues(text).size
+                    activeTextPreview = Triple(item, text, cueCount)
+                } else {
+                    Toast.makeText(context, "Unable to read text from ${item.name}", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
+
+        val viewUri = item.contentUri ?: item.localFile?.let { f ->
+            try {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            } catch (_: Exception) {
+                Uri.fromFile(f)
+            }
+        }
+        if (viewUri == null) {
+            openExportInEditor(item)
+            return
+        }
+        try {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(viewUri, item.mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(viewIntent)
+        } catch (_: ActivityNotFoundException) {
+            openExportInEditor(item)
+        } catch (_: Exception) {
+            openExportInEditor(item)
+        }
+    }
 
     LaunchedEffect(refreshTrigger, reloadNonce) {
         withContext(Dispatchers.IO) {
@@ -372,7 +573,9 @@ fun MeScreen(
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { openExportItem(item) }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
@@ -388,30 +591,51 @@ fun MeScreen(
                                         )
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { openExportItem(item) },
+                                            modifier = Modifier.testTag("download_open_btn")
+                                        ) {
+                                            Icon(Icons.Default.OpenInNew, contentDescription = "Open File", tint = themeState.activeGlowColor)
+                                        }
+                                        IconButton(
+                                            onClick = { openExportInEditor(item) },
+                                            modifier = Modifier.testTag("download_edit_btn")
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit in Editor", tint = MaterialTheme.colorScheme.primary)
+                                        }
                                         if (item.contentUri != null) {
                                             IconButton(
                                                 onClick = {
-                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                        type = item.mimeType
-                                                        putExtra(Intent.EXTRA_STREAM, item.contentUri)
-                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    try {
+                                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                            type = item.mimeType
+                                                            putExtra(Intent.EXTRA_STREAM, item.contentUri)
+                                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                        }
+                                                        context.startActivity(Intent.createChooser(shareIntent, "Share ${item.name}"))
+                                                    } catch (_: Exception) {
+                                                        Toast.makeText(context, "Unable to share ${item.name}", Toast.LENGTH_SHORT).show()
                                                     }
-                                                    context.startActivity(Intent.createChooser(shareIntent, "Share ${item.name}"))
-                                                }
+                                                },
+                                                modifier = Modifier.testTag("download_share_btn")
                                             ) {
                                                 Icon(Icons.Default.Share, contentDescription = "Share Export", tint = themeState.activeGlowColor)
                                             }
                                         }
-                                        if (item.localFile != null) {
+                                        if (item.localFile != null || item.contentUri != null) {
                                             IconButton(
                                                 onClick = {
                                                     scope.launch {
                                                         withContext(Dispatchers.IO) {
-                                                            item.localFile.delete()
+                                                            try { item.localFile?.delete() } catch (_: Exception) {}
+                                                            if (item.id.startsWith("ms_") && item.contentUri != null) {
+                                                                try { context.contentResolver.delete(item.contentUri, null, null) } catch (_: Exception) {}
+                                                            }
                                                         }
                                                         reloadNonce++
                                                     }
-                                                }
+                                                },
+                                                modifier = Modifier.testTag("download_delete_btn")
                                             ) {
                                                 Icon(Icons.Default.Delete, contentDescription = "Delete File", tint = MaterialTheme.colorScheme.error)
                                             }
@@ -425,6 +649,52 @@ fun MeScreen(
                 Spacer(modifier = Modifier.height(20.dp))
             }
         }
+    }
+
+    if (activeTextPreview != null) {
+        val (previewItem, previewText, cueCount) = activeTextPreview!!
+        AlertDialog(
+            onDismissRequest = { activeTextPreview = null },
+            title = { Text("${previewItem.name} ($cueCount cues)", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = previewText,
+                        fontSize = 11.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { openExportInEditor(previewItem) },
+                    modifier = Modifier.testTag("srt_edit_in_timeline_btn")
+                ) {
+                    Text("Edit in Timeline", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText(previewItem.name, previewText))
+                            Toast.makeText(context, "Copied subtitle text", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("Copy")
+                    }
+                    TextButton(onClick = { activeTextPreview = null }) {
+                        Text("Close")
+                    }
+                }
+            }
+        )
     }
 
     if (showHelpSheet) {

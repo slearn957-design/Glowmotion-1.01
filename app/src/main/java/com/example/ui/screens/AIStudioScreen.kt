@@ -53,7 +53,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.ui.theme.*
+import com.example.utils.CutoutSegmentationHelper
 import com.example.utils.ProjectPersistenceManager
+import com.example.utils.SrtCueEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -347,11 +349,35 @@ private fun decodeAudioToPcm(context: Context, uri: Uri): Triple<ShortArray, Int
     val extractor = MediaExtractor()
     var codec: MediaCodec? = null
     return try {
-        try {
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                extractor.setDataSource(pfd.fileDescriptor)
-            } ?: extractor.setDataSource(context, uri, null)
-        } catch (_: Exception) {
+        var setOk = false
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val f = File(uri.path!!)
+            if (f.exists() && f.length() > 0L) {
+                extractor.setDataSource(f.absolutePath)
+                setOk = true
+            }
+        }
+        if (!setOk) {
+            try {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    extractor.setDataSource(pfd.fileDescriptor)
+                    setOk = true
+                }
+            } catch (_: Exception) { }
+        }
+        if (!setOk) {
+            try {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    if (afd.declaredLength > 0) {
+                        extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.declaredLength)
+                    } else {
+                        extractor.setDataSource(afd.fileDescriptor)
+                    }
+                    setOk = true
+                }
+            } catch (_: Exception) { }
+        }
+        if (!setOk) {
             extractor.setDataSource(context, uri, null)
         }
 
@@ -369,8 +395,8 @@ private fun decodeAudioToPcm(context: Context, uri: Uri): Triple<ShortArray, Int
         if (audioIdx == -1 || format == null) return null
         extractor.selectTrack(audioIdx)
         val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
-        val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+        var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+        var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2) else 1
 
         codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
@@ -398,7 +424,15 @@ private fun decodeAudioToPcm(context: Context, uri: Uri): Triple<ShortArray, Int
                 }
             }
             val outIdx = codec.dequeueOutputBuffer(info, 10_000)
-            if (outIdx >= 0) {
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                val outFmt = codec.outputFormat
+                if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                }
+                if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                }
+            } else if (outIdx >= 0) {
                 val outBuf = codec.getOutputBuffer(outIdx)
                 if (outBuf != null && info.size > 0) {
                     val chunk = ByteArray(info.size)
@@ -437,85 +471,20 @@ private suspend fun openAssetInNewProject(
     audioDurationSecs: Float = 5f,
     cues: List<GeneratedCaptionCue> = emptyList(),
     keyframes: List<CustomKeyframe> = emptyList()
-): Pair<String, String> = withContext(Dispatchers.IO) {
-    val newId = UUID.randomUUID().toString()
-    val state = VideoEditorState().apply {
-        this.projectId = newId
-        this.projectName = projectName
-        this.currentRatio = ratio
-    }
-
-    if (mainUri != null) {
-        val storedUri = ProjectPersistenceManager.importMediaToProjectStorage(context, newId, mainUri, mainName)
-        val clipId = UUID.randomUUID().toString()
-        state.mainMediaUri = storedUri
-        state.mainMediaType = mainType
-        state.mainMediaName = mainName ?: "AI Asset"
-        state.mainClips = listOf(
-            TimelineClip(
-                id = clipId,
-                trackType = "main",
-                name = mainName ?: "AI Asset",
-                uri = storedUri,
-                mediaType = mainType,
-                startSecs = 0f,
-                durationSecs = 5.0f,
-                originalDurationSecs = 5.0f
-            )
-        )
-        state.selectedTrackType = "main"
-        state.selectedClipId = clipId
-        if (keyframes.isNotEmpty()) {
-            state.customKeyframesList = keyframes.map { it.copy(clipId = clipId) }
-        }
-    }
-
-    if (audioUri != null) {
-        val storedAudio = ProjectPersistenceManager.importMediaToProjectStorage(context, newId, audioUri, audioName)
-        val clipId = UUID.randomUUID().toString()
-        val dur = audioDurationSecs.coerceIn(0.5f, 180f)
-        state.audioClips = listOf(
-            TimelineClip(
-                id = clipId,
-                trackType = "audio",
-                name = audioName ?: "AI Audio.wav",
-                uri = storedAudio,
-                mediaType = "Audio",
-                startSecs = 0f,
-                durationSecs = dur,
-                originalDurationSecs = dur
-            )
-        )
-        if (state.mainClips.isEmpty()) {
-            state.selectedTrackType = "audio"
-            state.selectedClipId = clipId
-        }
-    }
-
-    if (cues.isNotEmpty()) {
-        val textClips = cues.mapIndexed { idx, cue ->
-            TimelineClip(
-                id = UUID.randomUUID().toString(),
-                trackType = "text",
-                laneIndex = 0,
-                name = "Caption ${idx + 1}",
-                startSecs = cue.startSecs,
-                durationSecs = (cue.endSecs - cue.startSecs).coerceAtLeast(0.6f),
-                textContent = cue.text
-            )
-        }
-        state.textClips = textClips
-        state.hasTextLayer = true
-        state.textLayerContent = cues.first().text
-        if (state.mainClips.isEmpty() && state.audioClips.isEmpty()) {
-            state.selectedTrackType = "text"
-            state.selectedClipId = textClips.first().id
-        }
-    }
-
-    ProjectPersistenceManager.saveProject(context, state)
-    Pair(newId, ratio)
-}
+): Pair<String, String> = ProjectPersistenceManager.createProjectFromAsset(
+    context = context,
+    projectName = projectName,
+    ratio = ratio,
+    mainUri = mainUri,
+    mainType = mainType,
+    mainName = mainName,
+    mainDurationSecs = 5.0f,
+    audioUri = audioUri,
+    audioName = audioName,
+    audioDurationSecs = audioDurationSecs,
+    cues = cues.map { SrtCueEntry(it.startSecs, it.endSecs, it.text) },
+    keyframes = keyframes
+)
 
 @Composable
 fun AIStudioScreen(
@@ -721,8 +690,15 @@ fun PhotoEnhancerLayout(onOpenProjectInEditor: (String, String, String?) -> Unit
                 val (resolvedName, previewBmp) = withContext(Dispatchers.IO) {
                     val name = ProjectPersistenceManager.getDisplayName(context, uri) ?: "photo.png"
                     val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                    val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-                    name to bmp
+                    val raw = try {
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                    } catch (_: Exception) { null }
+                        ?: try {
+                            context.contentResolver.openAssetFileDescriptor(uri, "r")?.createInputStream()?.use { BitmapFactory.decodeStream(it, null, opts) }
+                        } catch (_: Exception) { null }
+                        ?: uri.path?.let { try { BitmapFactory.decodeFile(it, opts) } catch (_: Exception) { null } }
+                    val oriented = raw?.let { CutoutSegmentationHelper.applyExifOrientationToBitmap(context, uri, it) }
+                    name to oriented
                 }
                 if (pickedUri == uri) {
                     pickedName = resolvedName
@@ -823,16 +799,12 @@ fun PhotoEnhancerLayout(onOpenProjectInEditor: (String, String, String?) -> Unit
                     isProcessing = true
                     scope.launch {
                         val enhanced = withContext(Dispatchers.Default) {
-                            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
-                            var sample = 1
-                            val maxDim = 1920
-                            while ((boundsOpts.outWidth / sample) > maxDim || (boundsOpts.outHeight / sample) > maxDim) {
-                                sample *= 2
-                            }
-                            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                            val src = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
-                                ?: return@withContext null
+                            val src = CutoutSegmentationHelper.getMediaBitmap(
+                                context = context,
+                                uri = uri,
+                                mediaType = "Photo",
+                                maxDim = 1920
+                            ) ?: return@withContext null
                             val factor = if (scaleChoice.startsWith("2x")) 2.0f else 1.5f
                             val res = enhanceBitmapPixels(src, factor)
                             if (res !== src && !src.isRecycled) src.recycle()
@@ -1269,7 +1241,7 @@ fun VoiceEnhancerLayout(onOpenProjectInEditor: (String, String, String?) -> Unit
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedButton(
-            onClick = { audioPicker.launch(arrayOf("audio/*")) },
+            onClick = { audioPicker.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp)
         ) {

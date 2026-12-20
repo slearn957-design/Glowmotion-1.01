@@ -45,6 +45,10 @@ import com.example.ui.theme.AccentPrimary
 import com.example.util.VideoThumbnailHelper
 import com.example.utils.ChromaKeyFrameBaker
 import com.example.utils.CutoutSegmentationHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
@@ -297,10 +301,11 @@ fun FullscreenPreviewOverlay(
                                             val hasMainMask = mMaskShape != "None"
 
                                             val mainAiCutout = if (isMainChromaTarget) (editorState?.aiCutoutEnabled ?: false) else (activeMainClip?.aiCutoutEnabled ?: false)
-                                            val mainAiFeather = if (isMainChromaTarget) (editorState?.aiCutoutFeather ?: 10f) else (activeMainClip?.aiCutoutFeather ?: 10f)
+                                            val mainAiFeather = if (isMainChromaTarget) (editorState?.aiCutoutFeather ?: 0f) else (activeMainClip?.aiCutoutFeather ?: 0f)
                                             val mainAiObjectAdjust = if (isMainChromaTarget) (editorState?.aiCutoutObjectAdjust ?: 50f) else (activeMainClip?.aiCutoutObjectAdjust ?: 50f)
                                             val mainAiTargetMode = if (isMainChromaTarget) (editorState?.aiCutoutTargetMode ?: "Object") else (activeMainClip?.aiCutoutTargetMode ?: "Object")
                                             val mainAiActionMode = if (isMainChromaTarget) (editorState?.aiCutoutActionMode ?: "KEEP_OBJECT") else (activeMainClip?.aiCutoutActionMode ?: "KEEP_OBJECT")
+                                            val mainAiEngine = if (isMainChromaTarget) (editorState?.aiCutoutEngine ?: "SAM_3_1") else (activeMainClip?.aiCutoutEngine ?: "SAM_3_1")
                                             val mainAiAnchorX = if (isMainChromaTarget) (editorState?.aiCutoutAnchorX ?: 0.5f) else (activeMainClip?.aiCutoutAnchorX ?: 0.5f)
                                             val mainAiAnchorY = if (isMainChromaTarget) (editorState?.aiCutoutAnchorY ?: 0.5f) else (activeMainClip?.aiCutoutAnchorY ?: 0.5f)
                                             val mainAiCustomPoints = if (isMainChromaTarget) (editorState?.aiCutoutCustomPoints ?: emptyList()) else (activeMainClip?.aiCutoutCustomPoints ?: emptyList())
@@ -310,10 +315,24 @@ fun FullscreenPreviewOverlay(
                                             val mainChromaFeather = if (isMainChromaTarget) (editorState?.chromaKeyFeather ?: 15f) else (activeMainClip?.chromaKeyFeather ?: 15f)
                                             val mainChromaSpill = if (isMainChromaTarget) (editorState?.chromaKeySpill ?: 20f) else (activeMainClip?.chromaKeySpill ?: 20f)
                                             val mainNeedsCpuEffect = mainAiCutout || mainChromaEnabled
+                                            val effectiveMainAdjust = editorState?.resolveEffectiveAdjustmentsForClip(activeMainClip)
+                                                ?: com.example.utils.ColorAdjustParams()
+                                            val mainAdjustSig = effectiveMainAdjust.signatureKey()
+                                            val mainNeedsAdvancedAdjust = !effectiveMainAdjust.isNeutral() && effectiveMainAdjust.needsAdvancedPixelPass()
+                                            val mainFastColorFilter = if (!mainNeedsAdvancedAdjust) effectiveMainAdjust.toComposeColorFilterOrNull() else null
 
-                                            var mainProcessedBitmap by remember(activeMainClip?.id, activeUri) {
+                                            val mainCutoutSig = if (mainAiCutout && activeMainClip != null && editorState != null) {
+                                                editorState.getCutoutSignatureForClip(activeMainClip, isMainChromaTarget)
+                                            } else ""
+                                            val mainHasCutoutBaked = mainAiCutout && activeUri != null && activeMainClip != null && editorState != null && (
+                                                editorState.completedCutoutSignatures[activeMainClip.id] == mainCutoutSig ||
+                                                    com.example.utils.CutoutFrameBaker.hasBakedManifest(context, activeMainClip.id, mainCutoutSig)
+                                                )
+
+                                            var mainProcessedBitmap by remember(activeMainClip?.mediaIdentity, activeUri) {
                                                 mutableStateOf<android.graphics.Bitmap?>(null)
                                             }
+                                            val latestFsTimeSecs by rememberUpdatedState(currentTimeSecs)
                                             LaunchedEffect(
                                                 activeMainClip?.id,
                                                 activeUri,
@@ -323,6 +342,7 @@ fun FullscreenPreviewOverlay(
                                                 mainAiObjectAdjust,
                                                 mainAiTargetMode,
                                                 mainAiActionMode,
+                                                mainAiEngine,
                                                 mainAiAnchorX,
                                                 mainAiAnchorY,
                                                 mainAiCustomPoints,
@@ -331,92 +351,124 @@ fun FullscreenPreviewOverlay(
                                                 mainChromaThreshold,
                                                 mainChromaFeather,
                                                 mainChromaSpill,
-                                                currentTimeSecs,
                                                 editorState?.chromaBakeVersion,
                                                 activeMainClip?.id?.let { editorState?.completedChromaSignatures?.get(it) },
                                                 editorState?.cutoutBakeVersion,
-                                                activeMainClip?.id?.let { editorState?.completedCutoutSignatures?.get(it) }
+                                                activeMainClip?.id?.let { editorState?.completedCutoutSignatures?.get(it) },
+                                                editorState?.isCutoutBaking,
+                                                editorState?.activeCutoutBakeClipId
                                             ) {
                                                 if (mainNeedsCpuEffect && activeUri != null) {
-                                                    val localTime = if (activeMainClip != null) {
-                                                        (activeMainClip.sourceOffsetSecs +
-                                                            (currentTimeSecs - activeMainClip.startSecs).coerceAtLeast(0f) *
-                                                            activeMainClip.speedMultiplier).coerceAtLeast(0f)
-                                                    } else currentTimeSecs.coerceAtLeast(0f)
+                                                    snapshotFlow { latestFsTimeSecs }
+                                                        .distinctUntilChanged()
+                                                        .conflate()
+                                                        .collect { curSecs ->
+                                                            val localTime = if (activeMainClip != null) {
+                                                                (activeMainClip.sourceOffsetSecs +
+                                                                    (curSecs - activeMainClip.startSecs).coerceAtLeast(0f) *
+                                                                    activeMainClip.speedMultiplier).coerceAtLeast(0f)
+                                                            } else curSecs.coerceAtLeast(0f)
 
-                                                    val bakedCutout = if (mainAiCutout && activeMainClip != null && editorState != null) {
-                                                        val cutoutSig = editorState.getCutoutSignatureForClip(activeMainClip, isMainChromaTarget)
-                                                        if (editorState.completedCutoutSignatures[activeMainClip.id] == cutoutSig ||
-                                                            com.example.utils.CutoutFrameBaker.hasBakedManifest(context, activeMainClip.id, cutoutSig)
-                                                        ) {
-                                                            if (activeType.equals("Video", ignoreCase = true)) {
-                                                                com.example.utils.CutoutFrameBaker.loadBakedFrame(
-                                                                    context = context,
-                                                                    clipId = activeMainClip.id,
-                                                                    signature = cutoutSig,
-                                                                    localSourceTimeSecs = localTime,
-                                                                    sourceOffsetSecs = activeMainClip.sourceOffsetSecs,
-                                                                    fps = ChromaKeyFrameBaker.getCachedNativeFps(activeUri)
-                                                                )
+                                                            val isBakingThisFs = editorState?.isCutoutBaking == true && editorState.activeCutoutBakeClipId == activeMainClip?.id
+                                                            val bakedCutout = if (mainAiCutout && activeMainClip != null && editorState != null) {
+                                                                val cutoutSig = if (isBakingThisFs && !editorState.activeCutoutBakeSignature.isNullOrEmpty()) {
+                                                                    editorState.activeCutoutBakeSignature!!
+                                                                } else {
+                                                                    editorState.getCutoutSignatureForClip(activeMainClip, isMainChromaTarget)
+                                                                }
+                                                                val hasCutoutBaked = editorState.completedCutoutSignatures[activeMainClip.id] == cutoutSig ||
+                                                                    com.example.utils.CutoutFrameBaker.hasBakedManifest(context, activeMainClip.id, cutoutSig)
+                                                                if (activeType.equals("Video", ignoreCase = true)) {
+                                                                    val cachedFps = ChromaKeyFrameBaker.getCachedNativeFps(activeUri)
+                                                                    val memFrame = com.example.utils.CutoutFrameBaker.getBakedFrameFromMemory(
+                                                                        context = context,
+                                                                        clipId = activeMainClip.id,
+                                                                        signature = cutoutSig,
+                                                                        localSourceTimeSecs = localTime,
+                                                                        sourceOffsetSecs = activeMainClip.sourceOffsetSecs,
+                                                                        fps = cachedFps
+                                                                    )
+                                                                    memFrame ?: if (hasCutoutBaked) {
+                                                                        com.example.utils.CutoutFrameBaker.loadBakedFrame(
+                                                                            context = context,
+                                                                            clipId = activeMainClip.id,
+                                                                            signature = cutoutSig,
+                                                                            localSourceTimeSecs = localTime,
+                                                                            sourceOffsetSecs = activeMainClip.sourceOffsetSecs,
+                                                                            fps = cachedFps
+                                                                        )
+                                                                    } else null
+                                                                } else if (hasCutoutBaked) {
+                                                                    com.example.utils.CutoutFrameBaker.loadBakedPhotoCutout(
+                                                                        context = context,
+                                                                        clipId = activeMainClip.id,
+                                                                        signature = cutoutSig
+                                                                    )
+                                                                } else null
+                                                            } else null
+
+                                                            val baked = if (bakedCutout != null) {
+                                                                if (mainChromaEnabled) {
+                                                                    CutoutSegmentationHelper.applyChromaKeyToBitmap(
+                                                                        sourceBitmap = bakedCutout,
+                                                                        keyColorInt = mainChromaColorArgb,
+                                                                        thresholdPercent = mainChromaThreshold,
+                                                                        featherPercent = mainChromaFeather,
+                                                                        spillSuppressionPercent = mainChromaSpill
+                                                                    )
+                                                                } else bakedCutout
+                                                            } else if (mainChromaEnabled && !mainAiCutout && activeType.equals("Video", ignoreCase = true) && activeMainClip != null && editorState != null) {
+                                                                val sig = editorState.getChromaSignatureForClip(activeMainClip, isMainChromaTarget)
+                                                                if (editorState.completedChromaSignatures[activeMainClip.id] == sig || ChromaKeyFrameBaker.hasBakedManifest(context, activeMainClip.id, sig)) {
+                                                                    ChromaKeyFrameBaker.loadBakedFrame(
+                                                                        context = context,
+                                                                        clipId = activeMainClip.id,
+                                                                        signature = sig,
+                                                                        localSourceTimeSecs = localTime,
+                                                                        sourceOffsetSecs = activeMainClip.sourceOffsetSecs,
+                                                                        fps = ChromaKeyFrameBaker.getCachedNativeFps(activeUri)
+                                                                    )
+                                                                } else null
+                                                            } else null
+
+                                                            if (baked != null) {
+                                                                mainProcessedBitmap = baked
+                                                            } else if (activeType.equals("Video", ignoreCase = true) && (editorState?.isChromaBaking == true || editorState?.isCutoutBaking == true)) {
+                                                                mainProcessedBitmap = null
                                                             } else {
-                                                                com.example.utils.CutoutFrameBaker.loadBakedPhotoCutout(
-                                                                    context = context,
-                                                                    clipId = activeMainClip.id,
-                                                                    signature = cutoutSig
-                                                                )
+                                                                mainProcessedBitmap = try {
+                                                                    CutoutSegmentationHelper.getProcessedBitmapCached(
+                                                                        context = context,
+                                                                        uri = activeUri,
+                                                                        mediaType = activeType,
+                                                                        timestampSecs = localTime,
+                                                                        enableCutout = mainAiCutout,
+                                                                        cutoutFeather = mainAiFeather,
+                                                                        maxPreviewDim = if (activeType.equals("Video", ignoreCase = true)) {
+                                                                            CutoutSegmentationHelper.MAX_CUTOUT_PREVIEW_DIM
+                                                                        } else {
+                                                                            CutoutSegmentationHelper.MAX_PHOTO_HIGHLIGHT_PREVIEW_DIM
+                                                                        },
+                                                                        cutoutTargetMode = mainAiTargetMode,
+                                                                        cutoutActionMode = mainAiActionMode,
+                                                                        cutoutAnchorX = mainAiAnchorX,
+                                                                        cutoutAnchorY = mainAiAnchorY,
+                                                                        cutoutObjectAdjust = mainAiObjectAdjust,
+                                                                        cutoutCustomPoints = mainAiCustomPoints,
+                                                                        cutoutEngine = mainAiEngine,
+                                                                        enableChroma = mainChromaEnabled,
+                                                                        chromaKeyColorInt = mainChromaColorArgb,
+                                                                        chromaThreshold = mainChromaThreshold,
+                                                                        chromaFeather = mainChromaFeather,
+                                                                        chromaSpill = mainChromaSpill
+                                                                    )
+                                                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                                    throw ce
+                                                                } catch (_: Throwable) {
+                                                                    null
+                                                                }
                                                             }
-                                                        } else null
-                                                    } else null
-
-                                                    val baked = if (bakedCutout != null) {
-                                                        if (mainChromaEnabled) {
-                                                            CutoutSegmentationHelper.applyChromaKeyToBitmap(
-                                                                sourceBitmap = bakedCutout,
-                                                                keyColorInt = mainChromaColorArgb,
-                                                                thresholdPercent = mainChromaThreshold,
-                                                                featherPercent = mainChromaFeather,
-                                                                spillSuppressionPercent = mainChromaSpill
-                                                            )
-                                                        } else bakedCutout
-                                                    } else if (mainChromaEnabled && !mainAiCutout && activeType.equals("Video", ignoreCase = true) && activeMainClip != null && editorState != null) {
-                                                        val sig = editorState.getChromaSignatureForClip(activeMainClip, isMainChromaTarget)
-                                                        if (editorState.completedChromaSignatures[activeMainClip.id] == sig || ChromaKeyFrameBaker.hasBakedManifest(context, activeMainClip.id, sig)) {
-                                                            ChromaKeyFrameBaker.loadBakedFrame(
-                                                                context = context,
-                                                                clipId = activeMainClip.id,
-                                                                signature = sig,
-                                                                localSourceTimeSecs = localTime,
-                                                                sourceOffsetSecs = activeMainClip.sourceOffsetSecs,
-                                                                fps = ChromaKeyFrameBaker.getCachedNativeFps(activeUri)
-                                                            )
-                                                        } else null
-                                                    } else null
-
-                                                    mainProcessedBitmap = baked ?: try {
-                                                        CutoutSegmentationHelper.getProcessedBitmapCached(
-                                                            context = context,
-                                                            uri = activeUri,
-                                                            mediaType = activeType,
-                                                            timestampSecs = currentTimeSecs,
-                                                            enableCutout = mainAiCutout,
-                                                            cutoutFeather = mainAiFeather,
-                                                            cutoutTargetMode = mainAiTargetMode,
-                                                            cutoutActionMode = mainAiActionMode,
-                                                            cutoutAnchorX = mainAiAnchorX,
-                                                            cutoutAnchorY = mainAiAnchorY,
-                                                            cutoutObjectAdjust = mainAiObjectAdjust,
-                                                            cutoutCustomPoints = mainAiCustomPoints,
-                                                            enableChroma = mainChromaEnabled,
-                                                            chromaKeyColorInt = mainChromaColorArgb,
-                                                            chromaThreshold = mainChromaThreshold,
-                                                            chromaFeather = mainChromaFeather,
-                                                            chromaSpill = mainChromaSpill
-                                                        )
-                                                    } catch (ce: kotlinx.coroutines.CancellationException) {
-                                                        throw ce
-                                                    } catch (_: Throwable) {
-                                                        null
-                                                    }
+                                                        }
                                                 } else {
                                                     mainProcessedBitmap = null
                                                 }
@@ -543,12 +595,29 @@ fun FullscreenPreviewOverlay(
                                                                 scaleY = if (mainFlipV) -1f else 1f
                                                             }
                                                     ) {
-                                                        if (mainNeedsCpuEffect && mainProcessedBitmap != null) {
+                                                        val activeMainFsCpuBmp = mainProcessedBitmap?.takeIf { !it.isRecycled }
+                                                        var fsMainGradedCpuBmp by remember(activeMainClip?.id, activeUri) {
+                                                            mutableStateOf<android.graphics.Bitmap?>(null)
+                                                        }
+                                                        if (mainNeedsCpuEffect && activeMainFsCpuBmp != null) {
+                                                            LaunchedEffect(activeMainFsCpuBmp, mainAdjustSig, mainNeedsAdvancedAdjust) {
+                                                                fsMainGradedCpuBmp = if (mainNeedsAdvancedAdjust) {
+                                                                    withContext(Dispatchers.Default) {
+                                                                        com.example.utils.ColorAdjustmentEngine.applyAdjustmentsToBitmap(
+                                                                            source = activeMainFsCpuBmp,
+                                                                            params = effectiveMainAdjust,
+                                                                            frameSeed = (currentTimeSecs * 30f).toInt()
+                                                                        )
+                                                                    }
+                                                                } else null
+                                                            }
+                                                            val displayFsMainBmp = (if (mainNeedsAdvancedAdjust) fsMainGradedCpuBmp else null) ?: activeMainFsCpuBmp
                                                             Image(
-                                                                bitmap = mainProcessedBitmap!!.asImageBitmap(),
+                                                                bitmap = displayFsMainBmp.asImageBitmap(),
                                                                 contentDescription = "Fullscreen Main Cutout / Chroma",
                                                                 modifier = Modifier.fillMaxSize(),
-                                                                contentScale = ContentScale.Fit
+                                                                contentScale = ContentScale.Fit,
+                                                                colorFilter = if (fsMainGradedCpuBmp == null) effectiveMainAdjust.toComposeColorFilterOrNull() else null
                                                             )
                                                         } else if (activeUri != null && activeType == "Video") {
                                                             if (mainExoPlayer != null) {
@@ -557,13 +626,29 @@ fun FullscreenPreviewOverlay(
                                                                         var fsMainFallbackBmp by remember(activeMainClip?.id, activeUri) {
                                                                             mutableStateOf<android.graphics.Bitmap?>(null)
                                                                         }
+                                                                        var fsMainAdvVideoBmp by remember(activeMainClip?.id, activeUri) {
+                                                                            mutableStateOf<android.graphics.Bitmap?>(null)
+                                                                        }
                                                                         val mainLocalUs = ((((currentTimeSecs - (activeMainClip?.startSecs ?: 0f)).coerceAtLeast(0f) * (activeMainClip?.speedMultiplier ?: 1f).coerceIn(0.1f, 8f) + (activeMainClip?.sourceOffsetSecs ?: 0f))) * 1_000_000L).toLong()
-                                                                        val mainQuantUs = (mainLocalUs / 66_000L) * 66_000L
-                                                                        LaunchedEffect(activeUri, mainQuantUs, isPlaying) {
-                                                                            if (!isPlaying || fsMainFallbackBmp == null) {
+                                                                        val stepUs = if (mainNeedsAdvancedAdjust && isPlaying) 100_000L else 66_000L
+                                                                        val mainQuantUs = (mainLocalUs / stepUs) * stepUs
+                                                                        LaunchedEffect(activeUri, mainQuantUs, isPlaying, mainNeedsAdvancedAdjust, mainAdjustSig) {
+                                                                            if (!mainNeedsAdvancedAdjust) {
+                                                                                fsMainAdvVideoBmp = null
+                                                                            }
+                                                                            if (mainNeedsAdvancedAdjust || !isPlaying || fsMainFallbackBmp == null) {
                                                                                 val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeUri, mainQuantUs, targetHeight = 480)
                                                                                 if (decoded != null) {
                                                                                     fsMainFallbackBmp = decoded
+                                                                                    if (mainNeedsAdvancedAdjust) {
+                                                                                        fsMainAdvVideoBmp = withContext(Dispatchers.Default) {
+                                                                                            com.example.utils.ColorAdjustmentEngine.applyAdjustmentsToBitmap(
+                                                                                                source = decoded,
+                                                                                                params = effectiveMainAdjust,
+                                                                                                frameSeed = (mainQuantUs / 1000L + 1L).toInt()
+                                                                                            )
+                                                                                        }
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
@@ -572,7 +657,8 @@ fun FullscreenPreviewOverlay(
                                                                                 bitmap = bmp.asImageBitmap(),
                                                                                 contentDescription = "Fullscreen Main Preview Frame",
                                                                                 modifier = Modifier.fillMaxSize(),
-                                                                                contentScale = ContentScale.Fit
+                                                                                contentScale = ContentScale.Fit,
+                                                                                colorFilter = mainFastColorFilter
                                                                             )
                                                                         }
                                                                         val textureViewRef = remember(mainExoPlayer, activeMainClip?.mediaIdentity) {
@@ -628,6 +714,7 @@ fun FullscreenPreviewOverlay(
                                                                                         flipH = mainFlipH,
                                                                                         flipV = mainFlipV
                                                                                     )
+                                                                                    applyTextureViewColorAdjust(this, effectiveMainAdjust)
                                                                                 }
                                                                             },
                                                                             update = { tv ->
@@ -650,9 +737,19 @@ fun FullscreenPreviewOverlay(
                                                                                     flipH = mainFlipH,
                                                                                     flipV = mainFlipV
                                                                                 )
+                                                                                applyTextureViewColorAdjust(tv, effectiveMainAdjust)
                                                                             },
                                                                             modifier = Modifier.fillMaxSize()
                                                                         )
+                                                                        val advFsMainBmp = fsMainAdvVideoBmp?.takeIf { !it.isRecycled }
+                                                                        if (mainNeedsAdvancedAdjust && advFsMainBmp != null) {
+                                                                            Image(
+                                                                                bitmap = advFsMainBmp.asImageBitmap(),
+                                                                                contentDescription = "Graded Fullscreen Main Video Frame",
+                                                                                modifier = Modifier.fillMaxSize(),
+                                                                                contentScale = ContentScale.Fit
+                                                                            )
+                                                                        }
                                                                     }
                                                                 }
                                                             } else {
@@ -660,36 +757,92 @@ fun FullscreenPreviewOverlay(
                                                                     var fallbackMainBmp by remember(activeUri) {
                                                                         mutableStateOf<android.graphics.Bitmap?>(null)
                                                                     }
+                                                                    var fallbackGradedMainBmp by remember(activeUri) {
+                                                                        mutableStateOf<android.graphics.Bitmap?>(null)
+                                                                    }
                                                                     val localUs = ((((currentTimeSecs - (activeMainClip?.startSecs ?: 0f)).coerceAtLeast(0f) * (activeMainClip?.speedMultiplier ?: 1f).coerceIn(0.1f, 8f) + (activeMainClip?.sourceOffsetSecs ?: 0f))) * 1_000_000L).toLong()
                                                                     val quantUs = (localUs / 66_000L) * 66_000L
-                                                                    LaunchedEffect(activeUri, quantUs) {
+                                                                    LaunchedEffect(activeUri, quantUs, mainNeedsAdvancedAdjust, mainAdjustSig) {
+                                                                        if (!mainNeedsAdvancedAdjust) {
+                                                                            fallbackGradedMainBmp = null
+                                                                        }
                                                                         val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeUri, quantUs, targetHeight = 480)
                                                                         if (decoded != null) {
                                                                             fallbackMainBmp = decoded
+                                                                            if (mainNeedsAdvancedAdjust) {
+                                                                                fallbackGradedMainBmp = withContext(Dispatchers.Default) {
+                                                                                    com.example.utils.ColorAdjustmentEngine.applyAdjustmentsToBitmap(
+                                                                                        source = decoded,
+                                                                                        params = effectiveMainAdjust,
+                                                                                        frameSeed = (quantUs / 1000L + 1L).toInt()
+                                                                                    )
+                                                                                }
+                                                                            }
                                                                         }
                                                                     }
-                                                                    fallbackMainBmp?.let { bmp ->
+                                                                    val dispFallback = (if (mainNeedsAdvancedAdjust) fallbackGradedMainBmp else null)?.takeIf { !it.isRecycled }
+                                                                        ?: fallbackMainBmp?.takeIf { !it.isRecycled }
+                                                                    dispFallback?.let { bmp ->
                                                                         Image(
                                                                             bitmap = bmp.asImageBitmap(),
                                                                             contentDescription = "Fullscreen Main Video Frame",
                                                                             modifier = Modifier.fillMaxSize(),
-                                                                            contentScale = ContentScale.Fit
+                                                                            contentScale = ContentScale.Fit,
+                                                                            colorFilter = if (mainNeedsAdvancedAdjust && fallbackGradedMainBmp != null) null else mainFastColorFilter
                                                                         )
                                                                     }
                                                                 }
                                                             }
                                                         } else if (activeUri != null && activeType == "Photo") {
-                                                            AsyncImage(
-                                                                model = ImageRequest.Builder(context)
-                                                                    .data(activeUri)
-                                                                    .size(coil.size.Size.ORIGINAL)
-                                                                    .crossfade(false)
-                                                                    .allowHardware(false)
-                                                                    .build(),
-                                                                contentDescription = "Fullscreen Photo Layer",
-                                                                modifier = Modifier.fillMaxSize(),
-                                                                contentScale = ContentScale.Fit
-                                                            )
+                                                            var fsMainGradedPhoto by remember(activeUri) {
+                                                                mutableStateOf<android.graphics.Bitmap?>(null)
+                                                            }
+                                                            LaunchedEffect(activeUri, mainNeedsAdvancedAdjust, mainAdjustSig) {
+                                                                if (!mainNeedsAdvancedAdjust) {
+                                                                    fsMainGradedPhoto = null
+                                                                    return@LaunchedEffect
+                                                                }
+                                                                val rawPhoto = withContext(Dispatchers.IO) {
+                                                                    CutoutSegmentationHelper.getRawPreviewBitmapCached(
+                                                                        context = context,
+                                                                        uri = activeUri,
+                                                                        mediaType = "Photo",
+                                                                        timestampSecs = 0f,
+                                                                        maxPreviewDim = 960
+                                                                    )
+                                                                }
+                                                                if (rawPhoto != null) {
+                                                                    fsMainGradedPhoto = withContext(Dispatchers.Default) {
+                                                                        com.example.utils.ColorAdjustmentEngine.applyAdjustmentsToBitmap(
+                                                                            source = rawPhoto,
+                                                                            params = effectiveMainAdjust,
+                                                                            frameSeed = 1
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                            val advFsPhoto = fsMainGradedPhoto?.takeIf { !it.isRecycled }
+                                                            if (mainNeedsAdvancedAdjust && advFsPhoto != null) {
+                                                                Image(
+                                                                    bitmap = advFsPhoto.asImageBitmap(),
+                                                                    contentDescription = "Graded Fullscreen Photo Layer",
+                                                                    modifier = Modifier.fillMaxSize(),
+                                                                    contentScale = ContentScale.Fit
+                                                                )
+                                                            } else {
+                                                                AsyncImage(
+                                                                    model = ImageRequest.Builder(context)
+                                                                        .data(activeUri)
+                                                                        .size(coil.size.Size.ORIGINAL)
+                                                                        .crossfade(false)
+                                                                        .allowHardware(false)
+                                                                        .build(),
+                                                                    contentDescription = "Fullscreen Photo Layer",
+                                                                    modifier = Modifier.fillMaxSize(),
+                                                                    contentScale = ContentScale.Fit,
+                                                                    colorFilter = effectiveMainAdjust.toComposeColorFilterOrNull()
+                                                                )
+                                                            }
                                                         } else {
                                                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                                                 Text(
@@ -758,10 +911,11 @@ fun FullscreenPreviewOverlay(
                                                     val oFlipV = if (isSelOv && editorState != null) editorState.isOverlayFlippedV else ovClip.isFlippedV
 
                                                     val ovAiCutout = if (isSelOv) (editorState?.aiCutoutEnabled ?: false) else ovClip.aiCutoutEnabled
-                                                    val ovAiFeather = if (isSelOv) (editorState?.aiCutoutFeather ?: 10f) else ovClip.aiCutoutFeather
+                                                    val ovAiFeather = if (isSelOv) (editorState?.aiCutoutFeather ?: 0f) else ovClip.aiCutoutFeather
                                                     val ovAiObjectAdjust = if (isSelOv) (editorState?.aiCutoutObjectAdjust ?: 50f) else ovClip.aiCutoutObjectAdjust
                                                     val ovAiTargetMode = if (isSelOv) (editorState?.aiCutoutTargetMode ?: "Object") else ovClip.aiCutoutTargetMode
                                                     val ovAiActionMode = if (isSelOv) (editorState?.aiCutoutActionMode ?: "KEEP_OBJECT") else ovClip.aiCutoutActionMode
+                                                    val ovAiEngine = if (isSelOv) (editorState?.aiCutoutEngine ?: "SAM_3_1") else ovClip.aiCutoutEngine
                                                     val ovAiAnchorX = if (isSelOv) (editorState?.aiCutoutAnchorX ?: 0.5f) else ovClip.aiCutoutAnchorX
                                                     val ovAiAnchorY = if (isSelOv) (editorState?.aiCutoutAnchorY ?: 0.5f) else ovClip.aiCutoutAnchorY
                                                     val ovAiCustomPoints = if (isSelOv) (editorState?.aiCutoutCustomPoints ?: emptyList()) else ovClip.aiCutoutCustomPoints
@@ -771,10 +925,24 @@ fun FullscreenPreviewOverlay(
                                                     val ovChromaFeather = if (isSelOv) (editorState?.chromaKeyFeather ?: 15f) else ovClip.chromaKeyFeather
                                                     val ovChromaSpill = if (isSelOv) (editorState?.chromaKeySpill ?: 20f) else ovClip.chromaKeySpill
                                                     val ovNeedsCpuEffect = ovAiCutout || ovChromaEnabled
+                                                    val effectiveOvAdjust = editorState?.resolveEffectiveAdjustmentsForClip(ovClip)
+                                                        ?: com.example.utils.ColorAdjustParams()
+                                                    val ovAdjustSig = effectiveOvAdjust.signatureKey()
+                                                    val ovNeedsAdvancedAdjust = !effectiveOvAdjust.isNeutral() && effectiveOvAdjust.needsAdvancedPixelPass()
+                                                    val ovFastColorFilter = if (!ovNeedsAdvancedAdjust) effectiveOvAdjust.toComposeColorFilterOrNull() else null
 
-                                                    var ovProcessedBitmap by remember(ovClip.id, ovUri) {
+                                                    val ovCutoutSig = if (ovAiCutout && editorState != null) {
+                                                        editorState.getCutoutSignatureForClip(ovClip, isSelOv)
+                                                    } else ""
+                                                    val ovHasCutoutBaked = ovAiCutout && ovUri != null && editorState != null && (
+                                                        editorState.completedCutoutSignatures[ovClip.id] == ovCutoutSig ||
+                                                            com.example.utils.CutoutFrameBaker.hasBakedManifest(context, ovClip.id, ovCutoutSig)
+                                                        )
+
+                                                    var ovProcessedBitmap by remember(ovClip.mediaIdentity, ovUri) {
                                                         mutableStateOf<android.graphics.Bitmap?>(null)
                                                     }
+                                                    val latestOvTimeSecs by rememberUpdatedState(currentTimeSecs)
                                                     LaunchedEffect(
                                                         ovClip.id,
                                                         ovUri,
@@ -784,6 +952,7 @@ fun FullscreenPreviewOverlay(
                                                         ovAiObjectAdjust,
                                                         ovAiTargetMode,
                                                         ovAiActionMode,
+                                                        ovAiEngine,
                                                         ovAiAnchorX,
                                                         ovAiAnchorY,
                                                         ovAiCustomPoints,
@@ -792,90 +961,122 @@ fun FullscreenPreviewOverlay(
                                                         ovChromaThreshold,
                                                         ovChromaFeather,
                                                         ovChromaSpill,
-                                                        currentTimeSecs,
                                                         editorState?.chromaBakeVersion,
                                                         editorState?.completedChromaSignatures?.get(ovClip.id),
                                                         editorState?.cutoutBakeVersion,
-                                                        editorState?.completedCutoutSignatures?.get(ovClip.id)
+                                                        editorState?.completedCutoutSignatures?.get(ovClip.id),
+                                                        editorState?.isCutoutBaking,
+                                                        editorState?.activeCutoutBakeClipId
                                                     ) {
                                                         if (ovNeedsCpuEffect && ovUri != null) {
-                                                            val localTime = (ovClip.sourceOffsetSecs +
-                                                                (currentTimeSecs - ovClip.startSecs).coerceAtLeast(0f) *
-                                                                ovClip.speedMultiplier).coerceAtLeast(0f)
+                                                            snapshotFlow { latestOvTimeSecs }
+                                                                .distinctUntilChanged()
+                                                                .conflate()
+                                                                .collect { curSecs ->
+                                                                    val localTime = (ovClip.sourceOffsetSecs +
+                                                                        (curSecs - ovClip.startSecs).coerceAtLeast(0f) *
+                                                                        ovClip.speedMultiplier).coerceAtLeast(0f)
 
-                                                            val bakedCutout = if (ovAiCutout && editorState != null) {
-                                                                val cutoutSig = editorState.getCutoutSignatureForClip(ovClip, isSelOv)
-                                                                if (editorState.completedCutoutSignatures[ovClip.id] == cutoutSig ||
-                                                                    com.example.utils.CutoutFrameBaker.hasBakedManifest(context, ovClip.id, cutoutSig)
-                                                                ) {
-                                                                    if (ovType.equals("Video", ignoreCase = true)) {
-                                                                        com.example.utils.CutoutFrameBaker.loadBakedFrame(
-                                                                            context = context,
-                                                                            clipId = ovClip.id,
-                                                                            signature = cutoutSig,
-                                                                            localSourceTimeSecs = localTime,
-                                                                            sourceOffsetSecs = ovClip.sourceOffsetSecs,
-                                                                            fps = ChromaKeyFrameBaker.getCachedNativeFps(ovUri)
-                                                                        )
+                                                                    val isBakingThisFsOv = editorState?.isCutoutBaking == true && editorState.activeCutoutBakeClipId == ovClip.id
+                                                                    val bakedCutout = if (ovAiCutout && editorState != null) {
+                                                                        val cutoutSig = if (isBakingThisFsOv && !editorState.activeCutoutBakeSignature.isNullOrEmpty()) {
+                                                                            editorState.activeCutoutBakeSignature!!
+                                                                        } else {
+                                                                            editorState.getCutoutSignatureForClip(ovClip, isSelOv)
+                                                                        }
+                                                                        val hasCutoutBaked = editorState.completedCutoutSignatures[ovClip.id] == cutoutSig ||
+                                                                            com.example.utils.CutoutFrameBaker.hasBakedManifest(context, ovClip.id, cutoutSig)
+                                                                        if (ovType.equals("Video", ignoreCase = true)) {
+                                                                            val cachedFps = ChromaKeyFrameBaker.getCachedNativeFps(ovUri)
+                                                                            val memFrame = com.example.utils.CutoutFrameBaker.getBakedFrameFromMemory(
+                                                                                context = context,
+                                                                                clipId = ovClip.id,
+                                                                                signature = cutoutSig,
+                                                                                localSourceTimeSecs = localTime,
+                                                                                sourceOffsetSecs = ovClip.sourceOffsetSecs,
+                                                                                fps = cachedFps
+                                                                            )
+                                                                            memFrame ?: if (hasCutoutBaked) {
+                                                                                com.example.utils.CutoutFrameBaker.loadBakedFrame(
+                                                                                    context = context,
+                                                                                    clipId = ovClip.id,
+                                                                                    signature = cutoutSig,
+                                                                                    localSourceTimeSecs = localTime,
+                                                                                    sourceOffsetSecs = ovClip.sourceOffsetSecs,
+                                                                                    fps = cachedFps
+                                                                                )
+                                                                            } else null
+                                                                        } else if (hasCutoutBaked) {
+                                                                            com.example.utils.CutoutFrameBaker.loadBakedPhotoCutout(
+                                                                                context = context,
+                                                                                clipId = ovClip.id,
+                                                                                signature = cutoutSig
+                                                                            )
+                                                                        } else null
+                                                                    } else null
+
+                                                                    val baked = if (bakedCutout != null) {
+                                                                        if (ovChromaEnabled) {
+                                                                            CutoutSegmentationHelper.applyChromaKeyToBitmap(
+                                                                                sourceBitmap = bakedCutout,
+                                                                                keyColorInt = ovChromaColorArgb,
+                                                                                thresholdPercent = ovChromaThreshold,
+                                                                                featherPercent = ovChromaFeather,
+                                                                                spillSuppressionPercent = ovChromaSpill
+                                                                            )
+                                                                        } else bakedCutout
+                                                                    } else if (ovChromaEnabled && !ovAiCutout && ovType.equals("Video", ignoreCase = true) && editorState != null) {
+                                                                        val sig = editorState.getChromaSignatureForClip(ovClip, isSelOv)
+                                                                        if (editorState.completedChromaSignatures[ovClip.id] == sig || ChromaKeyFrameBaker.hasBakedManifest(context, ovClip.id, sig)) {
+                                                                            ChromaKeyFrameBaker.loadBakedFrame(
+                                                                                context = context,
+                                                                                clipId = ovClip.id,
+                                                                                signature = sig,
+                                                                                localSourceTimeSecs = localTime,
+                                                                                sourceOffsetSecs = ovClip.sourceOffsetSecs,
+                                                                                fps = ChromaKeyFrameBaker.getCachedNativeFps(ovUri)
+                                                                            )
+                                                                        } else null
+                                                                    } else null
+
+                                                                    if (baked != null) {
+                                                                        ovProcessedBitmap = baked
+                                                                    } else if (ovType.equals("Video", ignoreCase = true) && (editorState?.isChromaBaking == true || editorState?.isCutoutBaking == true)) {
+                                                                        ovProcessedBitmap = null
                                                                     } else {
-                                                                        com.example.utils.CutoutFrameBaker.loadBakedPhotoCutout(
-                                                                            context = context,
-                                                                            clipId = ovClip.id,
-                                                                            signature = cutoutSig
-                                                                        )
+                                                                        ovProcessedBitmap = try {
+                                                                            CutoutSegmentationHelper.getProcessedBitmapCached(
+                                                                                context = context,
+                                                                                uri = ovUri,
+                                                                                mediaType = ovType,
+                                                                                timestampSecs = localTime,
+                                                                                enableCutout = ovAiCutout,
+                                                                                cutoutFeather = ovAiFeather,
+                                                                                maxPreviewDim = if (ovType.equals("Video", ignoreCase = true)) {
+                                                                                    CutoutSegmentationHelper.MAX_CUTOUT_PREVIEW_DIM
+                                                                                } else {
+                                                                                    CutoutSegmentationHelper.MAX_PHOTO_HIGHLIGHT_PREVIEW_DIM
+                                                                                },
+                                                                                cutoutTargetMode = ovAiTargetMode,
+                                                                                cutoutActionMode = ovAiActionMode,
+                                                                                cutoutAnchorX = ovAiAnchorX,
+                                                                                cutoutAnchorY = ovAiAnchorY,
+                                                                                cutoutObjectAdjust = ovAiObjectAdjust,
+                                                                                cutoutCustomPoints = ovAiCustomPoints,
+                                                                                cutoutEngine = ovAiEngine,
+                                                                                enableChroma = ovChromaEnabled,
+                                                                                chromaKeyColorInt = ovChromaColorArgb,
+                                                                                chromaThreshold = ovChromaThreshold,
+                                                                                chromaFeather = ovChromaFeather,
+                                                                                chromaSpill = ovChromaSpill
+                                                                            )
+                                                                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                                            throw ce
+                                                                        } catch (_: Throwable) {
+                                                                            null
+                                                                        }
                                                                     }
-                                                                } else null
-                                                            } else null
-
-                                                            val baked = if (bakedCutout != null) {
-                                                                if (ovChromaEnabled) {
-                                                                    CutoutSegmentationHelper.applyChromaKeyToBitmap(
-                                                                        sourceBitmap = bakedCutout,
-                                                                        keyColorInt = ovChromaColorArgb,
-                                                                        thresholdPercent = ovChromaThreshold,
-                                                                        featherPercent = ovChromaFeather,
-                                                                        spillSuppressionPercent = ovChromaSpill
-                                                                    )
-                                                                } else bakedCutout
-                                                            } else if (ovChromaEnabled && !ovAiCutout && ovType.equals("Video", ignoreCase = true) && editorState != null) {
-                                                                val sig = editorState.getChromaSignatureForClip(ovClip, isSelOv)
-                                                                if (editorState.completedChromaSignatures[ovClip.id] == sig || ChromaKeyFrameBaker.hasBakedManifest(context, ovClip.id, sig)) {
-                                                                    ChromaKeyFrameBaker.loadBakedFrame(
-                                                                        context = context,
-                                                                        clipId = ovClip.id,
-                                                                        signature = sig,
-                                                                        localSourceTimeSecs = localTime,
-                                                                        sourceOffsetSecs = ovClip.sourceOffsetSecs,
-                                                                        fps = ChromaKeyFrameBaker.getCachedNativeFps(ovUri)
-                                                                    )
-                                                                } else null
-                                                            } else null
-
-                                                            ovProcessedBitmap = baked ?: try {
-                                                                CutoutSegmentationHelper.getProcessedBitmapCached(
-                                                                    context = context,
-                                                                    uri = ovUri,
-                                                                    mediaType = ovType,
-                                                                    timestampSecs = currentTimeSecs,
-                                                                    enableCutout = ovAiCutout,
-                                                                    cutoutFeather = ovAiFeather,
-                                                                    cutoutTargetMode = ovAiTargetMode,
-                                                                    cutoutActionMode = ovAiActionMode,
-                                                                    cutoutAnchorX = ovAiAnchorX,
-                                                                    cutoutAnchorY = ovAiAnchorY,
-                                                                    cutoutObjectAdjust = ovAiObjectAdjust,
-                                                                    cutoutCustomPoints = ovAiCustomPoints,
-                                                                    enableChroma = ovChromaEnabled,
-                                                                    chromaKeyColorInt = ovChromaColorArgb,
-                                                                    chromaThreshold = ovChromaThreshold,
-                                                                    chromaFeather = ovChromaFeather,
-                                                                    chromaSpill = ovChromaSpill
-                                                                )
-                                                            } catch (ce: kotlinx.coroutines.CancellationException) {
-                                                                throw ce
-                                                            } catch (_: Throwable) {
-                                                                null
-                                                            }
+                                                                }
                                                         } else {
                                                             ovProcessedBitmap = null
                                                         }
@@ -956,12 +1157,29 @@ fun FullscreenPreviewOverlay(
                                                                     },
                                                                 contentAlignment = Alignment.Center
                                                             ) {
-                                                                if (ovNeedsCpuEffect && ovProcessedBitmap != null) {
+                                                                val activeOvFsCpuBmp = ovProcessedBitmap?.takeIf { !it.isRecycled }
+                                                                var fsOvGradedCpuBmp by remember(ovClip.id, ovUri) {
+                                                                    mutableStateOf<android.graphics.Bitmap?>(null)
+                                                                }
+                                                                if (ovNeedsCpuEffect && activeOvFsCpuBmp != null) {
+                                                                    LaunchedEffect(activeOvFsCpuBmp, ovAdjustSig, ovNeedsAdvancedAdjust) {
+                                                                        fsOvGradedCpuBmp = if (ovNeedsAdvancedAdjust) {
+                                                                            withContext(Dispatchers.Default) {
+                                                                                com.example.utils.ColorAdjustmentEngine.applyAdjustmentsToBitmap(
+                                                                                    source = activeOvFsCpuBmp,
+                                                                                    params = effectiveOvAdjust,
+                                                                                    frameSeed = (currentTimeSecs * 30f).toInt()
+                                                                                )
+                                                                            }
+                                                                        } else null
+                                                                    }
+                                                                    val dispOvFsBmp = (if (ovNeedsAdvancedAdjust) fsOvGradedCpuBmp else null) ?: activeOvFsCpuBmp
                                                                     Image(
-                                                                        bitmap = ovProcessedBitmap!!.asImageBitmap(),
+                                                                        bitmap = dispOvFsBmp.asImageBitmap(),
                                                                         contentDescription = "Fullscreen Overlay Cutout / Chroma",
                                                                         modifier = Modifier.fillMaxSize(),
-                                                                        contentScale = ContentScale.Fit
+                                                                        contentScale = ContentScale.Fit,
+                                                                        colorFilter = if (fsOvGradedCpuBmp == null) effectiveOvAdjust.toComposeColorFilterOrNull() else null
                                                                     )
                                                                 } else if (ovUri != null && ovType == "Video") {
                                                                     if (ovClip.id == primaryFullscreenOverlayVideoId && overlayExoPlayer != null) {
@@ -970,13 +1188,29 @@ fun FullscreenPreviewOverlay(
                                                                                 var fsOvFallbackBmp by remember(ovClip.id, ovUri) {
                                                                                     mutableStateOf<android.graphics.Bitmap?>(null)
                                                                                 }
+                                                                                var fsOvAdvVideoBmp by remember(ovClip.id, ovUri) {
+                                                                                    mutableStateOf<android.graphics.Bitmap?>(null)
+                                                                                }
                                                                                 val ovLocalUs = (((currentTimeSecs - ovClip.startSecs).coerceAtLeast(0f) * ovClip.speedMultiplier.coerceIn(0.1f, 8f) + ovClip.sourceOffsetSecs) * 1_000_000L).toLong()
-                                                                                val ovQuantUs = (ovLocalUs / 66_000L) * 66_000L
-                                                                                LaunchedEffect(ovUri, ovQuantUs, isPlaying) {
-                                                                                    if (!isPlaying || fsOvFallbackBmp == null) {
+                                                                                val ovStepUs = if (ovNeedsAdvancedAdjust && isPlaying) 100_000L else 66_000L
+                                                                                val ovQuantUs = (ovLocalUs / ovStepUs) * ovStepUs
+                                                                                LaunchedEffect(ovUri, ovQuantUs, isPlaying, ovNeedsAdvancedAdjust, ovAdjustSig) {
+                                                                                    if (!ovNeedsAdvancedAdjust) {
+                                                                                        fsOvAdvVideoBmp = null
+                                                                                    }
+                                                                                    if (ovNeedsAdvancedAdjust || !isPlaying || fsOvFallbackBmp == null) {
                                                                                         val decoded = VideoThumbnailHelper.getFrameThumbnail(context, ovUri, ovQuantUs, targetHeight = 480)
                                                                                         if (decoded != null) {
                                                                                             fsOvFallbackBmp = decoded
+                                                                                            if (ovNeedsAdvancedAdjust) {
+                                                                                                fsOvAdvVideoBmp = withContext(Dispatchers.Default) {
+                                                                                                    com.example.utils.ColorAdjustmentEngine.applyAdjustmentsToBitmap(
+                                                                                                        source = decoded,
+                                                                                                        params = effectiveOvAdjust,
+                                                                                                        frameSeed = (ovQuantUs / 1000L + 1L).toInt()
+                                                                                                    )
+                                                                                                }
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }
@@ -985,7 +1219,8 @@ fun FullscreenPreviewOverlay(
                                                                                         bitmap = bmp.asImageBitmap(),
                                                                                         contentDescription = "Fullscreen Overlay Preview Frame",
                                                                                         modifier = Modifier.fillMaxSize(),
-                                                                                        contentScale = ContentScale.Fit
+                                                                                        contentScale = ContentScale.Fit,
+                                                                                        colorFilter = ovFastColorFilter
                                                                                     )
                                                                                 }
                                                                                 val ovTextureViewRef = remember(overlayExoPlayer, ovClip.mediaIdentity) {
@@ -1041,6 +1276,7 @@ fun FullscreenPreviewOverlay(
                                                                                                 flipH = oFlipH,
                                                                                                 flipV = oFlipV
                                                                                             )
+                                                                                            applyTextureViewColorAdjust(this, effectiveOvAdjust)
                                                                                         }
                                                                                     },
                                                                                     update = { tv ->
@@ -1063,44 +1299,110 @@ fun FullscreenPreviewOverlay(
                                                                                             flipH = oFlipH,
                                                                                             flipV = oFlipV
                                                                                         )
+                                                                                        applyTextureViewColorAdjust(tv, effectiveOvAdjust)
                                                                                     },
                                                                                     modifier = Modifier.fillMaxSize()
                                                                                 )
+                                                                                val advFsOvVidBmp = fsOvAdvVideoBmp?.takeIf { !it.isRecycled }
+                                                                                if (ovNeedsAdvancedAdjust && advFsOvVidBmp != null) {
+                                                                                    Image(
+                                                                                        bitmap = advFsOvVidBmp.asImageBitmap(),
+                                                                                        contentDescription = "Graded Fullscreen Overlay Video Frame",
+                                                                                        modifier = Modifier.fillMaxSize(),
+                                                                                        contentScale = ContentScale.Fit
+                                                                                    )
+                                                                                }
                                                                             }
                                                                         }
                                                                     } else {
                                                                         var secondaryFsOvBmp by remember(ovClip.id, ovUri) {
                                                                             mutableStateOf<android.graphics.Bitmap?>(null)
                                                                         }
+                                                                        var secondaryFsOvGradedBmp by remember(ovClip.id, ovUri) {
+                                                                            mutableStateOf<android.graphics.Bitmap?>(null)
+                                                                        }
                                                                         val localVideoTimeUs = (((currentTimeSecs - ovClip.startSecs).coerceAtLeast(0f) * ovClip.speedMultiplier.coerceIn(0.1f, 8f) + ovClip.sourceOffsetSecs) * 1_000_000L).toLong()
                                                                         val quantizedTimeUs = (localVideoTimeUs / 66_000L) * 66_000L
-                                                                        LaunchedEffect(ovUri, quantizedTimeUs) {
+                                                                        LaunchedEffect(ovUri, quantizedTimeUs, ovNeedsAdvancedAdjust, ovAdjustSig) {
+                                                                            if (!ovNeedsAdvancedAdjust) {
+                                                                                secondaryFsOvGradedBmp = null
+                                                                            }
                                                                             val decoded = VideoThumbnailHelper.getFrameThumbnail(context, ovUri, quantizedTimeUs, targetHeight = 480)
                                                                             if (decoded != null) {
                                                                                 secondaryFsOvBmp = decoded
+                                                                                if (ovNeedsAdvancedAdjust) {
+                                                                                    secondaryFsOvGradedBmp = withContext(Dispatchers.Default) {
+                                                                                        com.example.utils.ColorAdjustmentEngine.applyAdjustmentsToBitmap(
+                                                                                            source = decoded,
+                                                                                            params = effectiveOvAdjust,
+                                                                                            frameSeed = (quantizedTimeUs / 1000L + 1L).toInt()
+                                                                                        )
+                                                                                    }
+                                                                                }
                                                                             }
                                                                         }
-                                                                        if (secondaryFsOvBmp != null) {
+                                                                        val dispSecOvBmp = (if (ovNeedsAdvancedAdjust) secondaryFsOvGradedBmp else null)?.takeIf { !it.isRecycled }
+                                                                            ?: secondaryFsOvBmp?.takeIf { !it.isRecycled }
+                                                                        if (dispSecOvBmp != null) {
                                                                             Image(
-                                                                                bitmap = secondaryFsOvBmp!!.asImageBitmap(),
+                                                                                bitmap = dispSecOvBmp.asImageBitmap(),
                                                                                 contentDescription = "Fullscreen Overlay Video Frame",
                                                                                 modifier = Modifier.fillMaxSize(),
-                                                                                contentScale = ContentScale.Fit
+                                                                                contentScale = ContentScale.Fit,
+                                                                                colorFilter = if (ovNeedsAdvancedAdjust && secondaryFsOvGradedBmp != null) null else ovFastColorFilter
                                                                             )
                                                                         }
                                                                     }
                                                                 } else if (ovUri != null && ovType == "Photo") {
-                                                                    AsyncImage(
-                                                                        model = ImageRequest.Builder(context)
-                                                                            .data(ovUri)
-                                                                            .size(coil.size.Size.ORIGINAL)
-                                                                            .crossfade(false)
-                                                                            .allowHardware(false)
-                                                                            .build(),
-                                                                        contentDescription = "Fullscreen Overlay Photo",
-                                                                        modifier = Modifier.fillMaxSize(),
-                                                                        contentScale = ContentScale.Fit
-                                                                    )
+                                                                    var fsOvGradedPhoto by remember(ovUri, ovClip.id) {
+                                                                        mutableStateOf<android.graphics.Bitmap?>(null)
+                                                                    }
+                                                                    LaunchedEffect(ovUri, ovNeedsAdvancedAdjust, ovAdjustSig) {
+                                                                        if (!ovNeedsAdvancedAdjust) {
+                                                                            fsOvGradedPhoto = null
+                                                                            return@LaunchedEffect
+                                                                        }
+                                                                        val rawPhoto = withContext(Dispatchers.IO) {
+                                                                            CutoutSegmentationHelper.getRawPreviewBitmapCached(
+                                                                                context = context,
+                                                                                uri = ovUri,
+                                                                                mediaType = "Photo",
+                                                                                timestampSecs = 0f,
+                                                                                maxPreviewDim = 960
+                                                                            )
+                                                                        }
+                                                                        if (rawPhoto != null) {
+                                                                            fsOvGradedPhoto = withContext(Dispatchers.Default) {
+                                                                                com.example.utils.ColorAdjustmentEngine.applyAdjustmentsToBitmap(
+                                                                                    source = rawPhoto,
+                                                                                    params = effectiveOvAdjust,
+                                                                                    frameSeed = 1
+                                                                                )
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    val advFsOvPhoto = fsOvGradedPhoto?.takeIf { !it.isRecycled }
+                                                                    if (ovNeedsAdvancedAdjust && advFsOvPhoto != null) {
+                                                                        Image(
+                                                                            bitmap = advFsOvPhoto.asImageBitmap(),
+                                                                            contentDescription = "Graded Fullscreen Overlay Photo",
+                                                                            modifier = Modifier.fillMaxSize(),
+                                                                            contentScale = ContentScale.Fit
+                                                                        )
+                                                                    } else {
+                                                                        AsyncImage(
+                                                                            model = ImageRequest.Builder(context)
+                                                                                .data(ovUri)
+                                                                                .size(coil.size.Size.ORIGINAL)
+                                                                                .crossfade(false)
+                                                                                .allowHardware(false)
+                                                                                .build(),
+                                                                            contentDescription = "Fullscreen Overlay Photo",
+                                                                            modifier = Modifier.fillMaxSize(),
+                                                                            contentScale = ContentScale.Fit,
+                                                                            colorFilter = effectiveOvAdjust.toComposeColorFilterOrNull()
+                                                                        )
+                                                                    }
                                                                 } else {
                                                                     Text(ovClip.name, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                                                 }

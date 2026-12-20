@@ -113,6 +113,7 @@ fun EditorBottomBar(
     onLaunchMainMedia: () -> Unit,
     onLaunchOverlayMedia: () -> Unit,
     onLaunchAudioMedia: () -> Unit,
+    onLaunchMainPhoto: () -> Unit = onLaunchMainMedia,
     mainExoPlayer: ExoPlayer? = null,
     modifier: Modifier = Modifier
 ) {
@@ -239,7 +240,13 @@ fun EditorBottomBar(
                                     } else if (activeTrack == "audio") {
                                         onLaunchAudioMedia()
                                     } else if (activeTrack == "main") {
-                                        onLaunchMainMedia()
+                                        val targetMain = (clipId?.let { id -> state.mainClips.find { it.id == id } }
+                                            ?: state.mainClips.firstOrNull())
+                                        if (targetMain?.mediaType.equals("Photo", ignoreCase = true)) {
+                                            onLaunchMainPhoto()
+                                        } else {
+                                            onLaunchMainMedia()
+                                        }
                                     } else {
                                         onShowAddActionSheet()
                                     }

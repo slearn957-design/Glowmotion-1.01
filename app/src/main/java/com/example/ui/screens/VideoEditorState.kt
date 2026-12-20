@@ -110,6 +110,7 @@ public class VideoEditorState(
     var overlayClips by mutableStateOf(emptyList<TimelineClip>())
     var textClips by mutableStateOf(emptyList<TimelineClip>())
     var effectClips by mutableStateOf(emptyList<TimelineClip>())
+    var adjustmentClips by mutableStateOf(emptyList<TimelineClip>())
     var selectedClipId by mutableStateOf<String?>(null)
     var isReplacingClipId by mutableStateOf<String?>(null)
     var isReplacingTrackType by mutableStateOf<String?>(null)
@@ -150,6 +151,7 @@ public class VideoEditorState(
                 audioClips.isNotEmpty() ||
                 textClips.isNotEmpty() ||
                 effectClips.isNotEmpty() ||
+                adjustmentClips.isNotEmpty() ||
                 mainMediaUri != null ||
                 overlayMediaUri != null
 
@@ -161,12 +163,14 @@ public class VideoEditorState(
             "audio" -> audioClips.find { it.id == clipId }
             "text" -> textClips.find { it.id == clipId }
             "effect" -> effectClips.find { it.id == clipId }
+            "adjustment" -> adjustmentClips.find { it.id == clipId }
             else -> null
         } ?: mainClips.find { it.id == clipId }
           ?: overlayClips.find { it.id == clipId }
           ?: audioClips.find { it.id == clipId }
           ?: textClips.find { it.id == clipId }
           ?: effectClips.find { it.id == clipId }
+          ?: adjustmentClips.find { it.id == clipId }
     }
 
     val totalProjectDuration: Float
@@ -177,6 +181,7 @@ public class VideoEditorState(
             audioClips.forEach { maxEnd = maxOf(maxEnd, it.startSecs + it.durationSecs) }
             textClips.forEach { maxEnd = maxOf(maxEnd, it.startSecs + it.durationSecs) }
             effectClips.forEach { maxEnd = maxOf(maxEnd, it.startSecs + it.durationSecs) }
+            adjustmentClips.forEach { maxEnd = maxOf(maxEnd, it.startSecs + it.durationSecs) }
             if (maxEnd <= 0f) {
                 if (mainMediaUri != null || overlayMediaUri != null) {
                     return maxProjectDurationSecs
@@ -241,7 +246,7 @@ public class VideoEditorState(
             // UNSELECTED TIMELINE:
             // Jumps backward towards 0s:
             // Candidates: previous green checkpoints, clip boundaries, previous minute boundary, 0s
-            val allClips = mainClips + overlayClips + audioClips + textClips
+            val allClips = mainClips + overlayClips + audioClips + textClips + adjustmentClips + effectClips
             val clipBounds = allClips.flatMap { listOf(it.startSecs, it.startSecs + it.durationSecs) }
             val cpPoints = checkpoints
             val prevMinute = if (curr > 60f) {
@@ -284,7 +289,7 @@ public class VideoEditorState(
             // First destination ahead is the end of the longest layer (media end)
             // If already at or past longest layer end, destination is next whole minute start (60s, 120s, 180s, etc.)
             // But if there is any green line (checkpoint) before reaching that destination, stop at the green line first!
-            val allClips = mainClips + overlayClips + audioClips + textClips
+            val allClips = mainClips + overlayClips + audioClips + textClips + adjustmentClips + effectClips
             val clipEndMax = allClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f
 
             val primaryTarget = if (curr < clipEndMax - 0.05f) {
@@ -483,10 +488,11 @@ public class VideoEditorState(
     var nullCamera3DTilt by mutableFloatStateOf(0f)
 
     var aiCutoutEnabled by mutableStateOf(false)
-    var aiCutoutFeather by mutableFloatStateOf(10f)
+    var aiCutoutFeather by mutableFloatStateOf(0f)
     var aiCutoutObjectAdjust by mutableFloatStateOf(50f)
     var aiCutoutTargetMode by mutableStateOf("Object") // "Object", "Body", "Custom"
     var aiCutoutActionMode by mutableStateOf("KEEP_OBJECT") // "KEEP_OBJECT", "REMOVE_OBJECT"
+    var aiCutoutEngine by mutableStateOf(com.example.utils.MediaPipeCutoutEngine.ENGINE_SAM3_1) // "SAM_3_1", "MEDIAPIPE"
     var aiCutoutAnchorX by mutableFloatStateOf(0.5f)
     var aiCutoutAnchorY by mutableFloatStateOf(0.5f)
     var aiCutoutCustomPoints by mutableStateOf<List<CutoutPromptPoint>>(emptyList())
@@ -512,15 +518,298 @@ public class VideoEditorState(
     var cutoutBakeJob by mutableStateOf<Job?>(null)
     var cutoutDetectJob by mutableStateOf<Job?>(null)
     var cutoutPreviewDebounceJob by mutableStateOf<Job?>(null)
+    private var cutoutPrewarmJob by mutableStateOf<Job?>(null)
     @Volatile var activeCutoutSessionId: Long = 0L
     @Volatile var activeCutoutDetectSeq: Long = 0L
     private var lastRequestedCutoutPreviewKey: String? = null
     private var lastCompletedCutoutPreviewKey: String? = null
+    private var lastPrewarmedCutoutSignature: String? = null
     private var lastCutoutWorkerJob: Job? = null
 
     var colorBrightnessValue by mutableStateOf(50f)
     var imageSharpnessValue by mutableStateOf(0f)
     var textFontStyle by mutableStateOf("SansSerif")
+
+    // CapCut-style Color Adjustment & Adjustment Layer State
+    var globalColorAdjust by mutableStateOf(com.example.utils.ColorAdjustParams())
+    var isComparingAdjustmentOriginal by mutableStateOf(false)
+    var activeAdjustSubTool by mutableStateOf("Auto")
+    var autoAdjustBaseParams by mutableStateOf<com.example.utils.ColorAdjustParams?>(null)
+    var autoAdjustIntensity by mutableFloatStateOf(100f)
+    var isAutoAdjustAnalyzing by mutableStateOf(false)
+    var customAdjustmentPresets by mutableStateOf<List<com.example.utils.SavedEffectPreset>>(emptyList())
+
+    fun getActiveAdjustmentTargetClip(): TimelineClip? {
+        val cid = selectedClipId
+        return when (selectedTrackType?.lowercase()) {
+            "adjustment" -> (if (cid != null) adjustmentClips.find { it.id == cid } else null)
+                ?: adjustmentClips.find { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs }
+                ?: adjustmentClips.firstOrNull()
+            "overlay" -> (if (cid != null) overlayClips.find { it.id == cid } else null)
+                ?: getActiveOverlayClip()
+                ?: overlayClips.firstOrNull()
+            "main" -> (if (cid != null) mainClips.find { it.id == cid } else null)
+                ?: getActiveMainClip()
+                ?: mainClips.firstOrNull()
+            else -> getActiveMainClip()
+                ?: mainClips.firstOrNull()
+                ?: getActiveOverlayClip()
+                ?: overlayClips.firstOrNull()
+                ?: adjustmentClips.firstOrNull()
+        }
+    }
+
+    fun getActiveAdjustmentParams(): com.example.utils.ColorAdjustParams {
+        val target = getActiveAdjustmentTargetClip()
+        return target?.colorAdjust ?: globalColorAdjust
+    }
+
+    fun applyColorAdjustParamsToTarget(newParams: com.example.utils.ColorAdjustParams) {
+        val target = getActiveAdjustmentTargetClip()
+        if (target != null) {
+            when (target.trackType.lowercase()) {
+                "main" -> {
+                    mainClips = mainClips.map {
+                        if (it.id == target.id) it.copy(
+                            colorAdjust = newParams,
+                            colorBrightness = newParams.brightness,
+                            imageSharpness = newParams.sharpen
+                        ) else it
+                    }
+                    colorBrightnessValue = 50f + newParams.brightness
+                    colorContrastValue = 50f + newParams.contrast
+                    colorSaturationValue = 60f + newParams.saturation
+                    imageSharpnessValue = newParams.sharpen
+                }
+                "overlay" -> {
+                    overlayClips = overlayClips.map {
+                        if (it.id == target.id) it.copy(
+                            colorAdjust = newParams,
+                            colorBrightness = newParams.brightness,
+                            imageSharpness = newParams.sharpen
+                        ) else it
+                    }
+                }
+                "adjustment" -> {
+                    adjustmentClips = adjustmentClips.map {
+                        if (it.id == target.id) it.copy(colorAdjust = newParams) else it
+                    }
+                }
+            }
+        } else {
+            globalColorAdjust = newParams
+            colorBrightnessValue = 50f + newParams.brightness
+            colorContrastValue = 50f + newParams.contrast
+            colorSaturationValue = 60f + newParams.saturation
+            imageSharpnessValue = newParams.sharpen
+        }
+    }
+
+    fun addAdjustmentLayerClip(name: String = "Adjustment ${adjustmentClips.size + 1}"): TimelineClip {
+        saveHistorySnapshot("Add Adjustment Layer")
+        val nextLane = if (adjustmentClips.isEmpty()) 0 else (adjustmentClips.maxOf { it.laneIndex } + 1)
+        val totalDur = totalProjectDuration.takeIf { it > 0.5f } ?: 10f
+        val start = currentTimeSecs.coerceIn(0f, (totalDur - 0.5f).coerceAtLeast(0f))
+        val dur = 5.0f.coerceAtMost((totalDur - start).coerceAtLeast(1.0f))
+        val newClip = TimelineClip(
+            id = java.util.UUID.randomUUID().toString(),
+            trackType = "adjustment",
+            name = name,
+            startSecs = start,
+            durationSecs = dur,
+            mediaType = "Adjustment",
+            colorAccent = androidx.compose.ui.graphics.Color(0xFFA855F7),
+            laneIndex = nextLane
+        )
+        adjustmentClips = adjustmentClips + newClip
+        if (!_trackOrder.contains("adjustment")) {
+            _trackOrder = listOf("adjustment") + _trackOrder
+        }
+        ensureTokenInLayerOrder("clip:${newClip.id}", "adjustment")
+        selectedTrackType = "adjustment"
+        selectedClipId = newClip.id
+        autoAdjustBaseParams = null
+        autoAdjustIntensity = 100f
+        activeToolSetting = "Adjustment"
+        beginToolSession("Adjustment")
+        notify("Added Adjustment Layer '$name'")
+        return newClip
+    }
+
+    fun applyCurrentAdjustmentsToAllMainClips() {
+        val current = getActiveAdjustmentParams()
+        saveHistorySnapshot("Apply Adjustments to All Clips")
+        globalColorAdjust = current
+        mainClips = mainClips.map {
+            it.copy(
+                colorAdjust = current,
+                colorBrightness = current.brightness,
+                imageSharpness = current.sharpen
+            )
+        }
+        colorBrightnessValue = 50f + current.brightness
+        colorContrastValue = 50f + current.contrast
+        colorSaturationValue = 60f + current.saturation
+        imageSharpnessValue = current.sharpen
+        val count = mainClips.size.coerceAtLeast(1)
+        notify("Applied adjustments to all $count main clip${if (count == 1) "" else "s"}")
+    }
+
+    fun resetSingleAdjustmentField(subTool: String = activeAdjustSubTool) {
+        val cur = getActiveAdjustmentParams()
+        val updated = when (subTool) {
+            "Brightness" -> cur.copy(brightness = 0f)
+            "Contrast" -> cur.copy(contrast = 0f)
+            "Saturation" -> cur.copy(saturation = 0f)
+            "Exposure" -> cur.copy(exposure = 0f)
+            "Temperature" -> cur.copy(temperature = 0f)
+            "Highlights" -> cur.copy(highlights = 0f)
+            "Shadows" -> cur.copy(shadows = 0f)
+            "Sharpen" -> cur.copy(sharpen = 0f)
+            "Clarity" -> cur.copy(clarity = 0f)
+            "Fade" -> cur.copy(fade = 0f)
+            "Particles" -> cur.copy(grain = 0f)
+            "HSL" -> cur.copy(hsl = emptyMap())
+            "Curves" -> cur.copy(curves = com.example.utils.CurveChannelData())
+            "Color Wheels" -> cur.copy(colorWheels = com.example.utils.ColorWheelsData())
+            "Auto" -> {
+                autoAdjustBaseParams = null
+                autoAdjustIntensity = 100f
+                com.example.utils.ColorAdjustParams()
+            }
+            else -> cur
+        }
+        applyColorAdjustParamsToTarget(updated)
+        notify("Reset $subTool to 0")
+    }
+
+    fun resetAllActiveAdjustments() {
+        autoAdjustBaseParams = null
+        autoAdjustIntensity = 100f
+        isComparingAdjustmentOriginal = false
+        applyColorAdjustParamsToTarget(com.example.utils.ColorAdjustParams())
+        notify("All adjustments reset to 0")
+    }
+
+    fun setAutoAdjustIntensityValue(intensityPct: Float) {
+        val clamped = intensityPct.coerceIn(0f, 100f)
+        autoAdjustIntensity = clamped
+        val base = autoAdjustBaseParams ?: return
+        applyColorAdjustParamsToTarget(com.example.utils.ColorAdjustmentEngine.scaleParamsByIntensity(base, clamped))
+    }
+
+    fun triggerAutoAdjust() {
+        activeAdjustSubTool = "Auto"
+        val scope = coroutineScope
+        val ctx = context
+        val visualClip = when (selectedTrackType?.lowercase()) {
+            "overlay" -> getActiveOverlayClip() ?: overlayClips.firstOrNull()
+            else -> getActiveMainClip() ?: mainClips.firstOrNull() ?: getActiveOverlayClip() ?: overlayClips.firstOrNull()
+        }
+        val uri = visualClip?.uri ?: mainMediaUri ?: overlayMediaUri
+        val mediaType = visualClip?.mediaType ?: mainMediaType
+        val localSecs = if (visualClip != null) {
+            ((currentTimeSecs - visualClip.startSecs).coerceAtLeast(0f) * visualClip.speedMultiplier + visualClip.sourceOffsetSecs)
+        } else {
+            currentTimeSecs.coerceAtLeast(0f)
+        }
+        if (ctx != null && uri != null && scope != null) {
+            isAutoAdjustAnalyzing = true
+            scope.launch {
+                val bmp = withContext(Dispatchers.IO) {
+                    runCatching {
+                        com.example.utils.CutoutSegmentationHelper.getMediaBitmap(ctx, uri, mediaType, localSecs, 480)
+                    }.getOrNull()
+                }
+                val computed = com.example.utils.ColorAdjustmentEngine.analyzeBitmapForAutoAdjust(bmp)
+                autoAdjustBaseParams = computed
+                autoAdjustIntensity = 100f
+                applyColorAdjustParamsToTarget(com.example.utils.ColorAdjustmentEngine.scaleParamsByIntensity(computed, 100f))
+                isAutoAdjustAnalyzing = false
+                notify("Auto Adjust applied")
+            }
+        } else {
+            val computed = com.example.utils.ColorAdjustmentEngine.analyzeBitmapForAutoAdjust(null)
+            autoAdjustBaseParams = computed
+            autoAdjustIntensity = 100f
+            applyColorAdjustParamsToTarget(computed)
+            notify("Auto Adjust applied")
+        }
+    }
+
+    fun refreshAdjustmentPresets(ctx: android.content.Context) {
+        customAdjustmentPresets = com.example.utils.ProjectPersistenceManager
+            .listPresets(ctx)
+            .filter { it.source == "Adjust" || it.params.containsKey("adjustJson") }
+    }
+
+    fun saveCurrentAdjustmentAsPreset(presetName: String) {
+        val ctx = context ?: return
+        val clean = presetName.trim().ifBlank { "Grade ${customAdjustmentPresets.size + 1}" }
+        val params = getActiveAdjustmentParams()
+        val preset = com.example.utils.SavedEffectPreset(
+            id = java.util.UUID.randomUUID().toString(),
+            name = clean,
+            source = "Adjust",
+            params = com.example.utils.ColorAdjustmentEngine.toPresetMap(params),
+            createdAtMs = System.currentTimeMillis()
+        )
+        if (com.example.utils.ProjectPersistenceManager.savePreset(ctx, preset)) {
+            refreshAdjustmentPresets(ctx)
+            notify("Saved preset '$clean'")
+        }
+    }
+
+    fun applySavedAdjustmentPreset(preset: com.example.utils.SavedEffectPreset) {
+        val parsed = com.example.utils.ColorAdjustmentEngine.fromPresetMap(preset.params)
+        applyColorAdjustParamsToTarget(parsed)
+        notify("Applied preset '${preset.name}'")
+    }
+
+    fun deleteSavedAdjustmentPreset(presetId: String) {
+        val ctx = context ?: return
+        com.example.utils.ProjectPersistenceManager.deletePreset(ctx, presetId)
+        refreshAdjustmentPresets(ctx)
+    }
+
+    fun resolveEffectiveAdjustmentsForClip(
+        clip: TimelineClip?,
+        timeSecs: Float = currentTimeSecs,
+        ignoreWhenComparing: Boolean = true
+    ): com.example.utils.ColorAdjustParams {
+        if (ignoreWhenComparing && isComparingAdjustmentOriginal) {
+            return com.example.utils.ColorAdjustParams()
+        }
+        val base = clip?.colorAdjust ?: globalColorAdjust
+        if (adjustmentClips.isEmpty() || hiddenTracks.contains("adjustment")) {
+            return base
+        }
+        val tokens = getOrderedLayerTokens()
+        val targetTok = when {
+            clip != null && "clip:${clip.id}" in tokens -> "clip:${clip.id}"
+            clip != null -> "legacy:${clip.trackType}"
+            else -> "legacy:main"
+        }
+        val targetIdx = tokens.indexOf(targetTok).let { if (it >= 0) it else tokens.size }
+
+        // In UI tokens (top-to-bottom), smaller index = higher Z-order (above).
+        // Adjustment layers at index < targetIdx sit ABOVE this visual clip, applied bottom-to-top.
+        val activeAbove = adjustmentClips
+            .filter { ac ->
+                !ac.isHidden &&
+                    timeSecs >= ac.startSecs - 0.02f &&
+                    timeSecs <= ac.startSecs + ac.durationSecs + 0.02f &&
+                    !ac.colorAdjust.isNeutral()
+            }
+            .mapNotNull { ac ->
+                val idx = tokens.indexOf("clip:${ac.id}")
+                if (idx in 0 until targetIdx) idx to ac.colorAdjust else null
+            }
+            .sortedByDescending { it.first }
+            .map { it.second }
+
+        return com.example.utils.ColorAdjustmentEngine.combineAdjustments(base, activeAbove)
+    }
 
     var lockedTracks by mutableStateOf(setOf<String>())
     var hiddenTracks by mutableStateOf(setOf<String>())
@@ -540,6 +829,7 @@ public class VideoEditorState(
             "overlay" -> overlayClips.find { it.id == clipId }
             "text" -> textClips.find { it.id == clipId }
             "effect" -> effectClips.find { it.id == clipId }
+            "adjustment" -> adjustmentClips.find { it.id == clipId }
             else -> null
         }
         val oldStart = oldClip?.startSecs ?: clamped
@@ -551,6 +841,7 @@ public class VideoEditorState(
             "overlay" -> overlayClips = overlayClips.map { if (it.id == clipId) it.copy(startSecs = clamped) else it }
             "text" -> textClips = textClips.map { if (it.id == clipId) it.copy(startSecs = clamped) else it }
             "effect" -> effectClips = effectClips.map { if (it.id == clipId) it.copy(startSecs = clamped) else it }
+            "adjustment" -> adjustmentClips = adjustmentClips.map { if (it.id == clipId) it.copy(startSecs = clamped) else it }
         }
 
         // Move all keyframes belonging to this layer along with it as it moves on the timeline
@@ -642,7 +933,7 @@ public class VideoEditorState(
                 }
             }
         }
-        if (toolName in listOf("Chroma", "Chroma Key", "Green Screen", "Cutout")) {
+        if (toolName in listOf("Chroma", "Chroma Key", "Green Screen", "Cutout", "Position", "Transform", "Rotate", "Scale", "Zoom", "Move")) {
             val hasValidVisualSel = (selectedTrackType == "main" && mainClips.any { it.id == selectedClipId }) ||
                 (selectedTrackType == "overlay" && overlayClips.any { it.id == selectedClipId })
             if (!hasValidVisualSel) {
@@ -652,12 +943,30 @@ public class VideoEditorState(
                 }
             }
         }
-        val liveClipsSignature = (mainClips + overlayClips + audioClips + textClips).map { it.id to it.mediaIdentity }
+        if (toolName.equals("Adjustment", ignoreCase = true)) {
+            isComparingAdjustmentOriginal = false
+            val validAdjTarget = (selectedTrackType == "adjustment" && adjustmentClips.any { it.id == selectedClipId }) ||
+                (selectedTrackType == "main" && mainClips.any { it.id == selectedClipId }) ||
+                (selectedTrackType == "overlay" && overlayClips.any { it.id == selectedClipId })
+            if (!validAdjTarget) {
+                val autoTarget = getActiveMainClip()
+                    ?: mainClips.firstOrNull()
+                    ?: getActiveOverlayClip()
+                    ?: overlayClips.firstOrNull()
+                    ?: adjustmentClips.firstOrNull()
+                if (autoTarget != null) {
+                    selectedTrackType = autoTarget.trackType
+                    selectedClipId = autoTarget.id
+                }
+            }
+            context?.let { refreshAdjustmentPresets(it) }
+        }
+        val liveClipsSignature = (mainClips + overlayClips + audioClips + textClips + adjustmentClips).map { it.id to it.mediaIdentity }
         val snapClipsSignature = toolSessionSnapshot?.let { s ->
-            (s.mainClips + s.overlayClips + s.audioClips + s.textClips).map { it.id to it.mediaIdentity }
+            (s.mainClips + s.overlayClips + s.audioClips + s.textClips + s.adjustmentClips).map { it.id to it.mediaIdentity }
         }
         val snapHasDeletedClip = toolSessionSnapshot?.let { s ->
-            (s.mainClips + s.overlayClips + s.audioClips + s.textClips).any {
+            (s.mainClips + s.overlayClips + s.audioClips + s.textClips + s.adjustmentClips).any {
                 it.id in deletedClipIds || it.mediaIdentity in deletedMediaIdentities
             }
         } ?: false
@@ -707,6 +1016,7 @@ public class VideoEditorState(
                 aiCutoutObjectAdjust = sel.aiCutoutObjectAdjust
                 aiCutoutTargetMode = sel.aiCutoutTargetMode
                 aiCutoutActionMode = sel.aiCutoutActionMode
+                aiCutoutEngine = sel.aiCutoutEngine
                 aiCutoutAnchorX = sel.aiCutoutAnchorX
                 aiCutoutAnchorY = sel.aiCutoutAnchorY
                 aiCutoutCustomPoints = sel.aiCutoutCustomPoints
@@ -736,6 +1046,7 @@ public class VideoEditorState(
                 aiCutoutObjectAdjust = sel.aiCutoutObjectAdjust
                 aiCutoutTargetMode = sel.aiCutoutTargetMode
                 aiCutoutActionMode = sel.aiCutoutActionMode
+                aiCutoutEngine = sel.aiCutoutEngine
                 aiCutoutAnchorX = sel.aiCutoutAnchorX
                 aiCutoutAnchorY = sel.aiCutoutAnchorY
                 aiCutoutCustomPoints = sel.aiCutoutCustomPoints
@@ -758,6 +1069,9 @@ public class VideoEditorState(
             cutoutPreviewDebounceJob = null
             cutoutDetectJob?.cancel()
             cutoutDetectJob = null
+            cutoutPrewarmJob?.cancel()
+            cutoutPrewarmJob = null
+            lastPrewarmedCutoutSignature = null
             cutoutPreviewMaskBitmap = null
             cutoutPreviewClipId = null
             lastRequestedCutoutPreviewKey = null
@@ -774,11 +1088,11 @@ public class VideoEditorState(
             }
         }
         if (snapshot != null) {
-            val snapClips = snapshot.mainClips + snapshot.overlayClips + snapshot.audioClips + snapshot.textClips
+            val snapClips = snapshot.mainClips + snapshot.overlayClips + snapshot.audioClips + snapshot.textClips + snapshot.adjustmentClips
             val referencesDeleted = snapClips.any {
                 it.id in deletedClipIds || it.mediaIdentity in deletedMediaIdentities
             }
-            val liveSig = (mainClips + overlayClips + audioClips + textClips).map { it.id to it.mediaIdentity }
+            val liveSig = (mainClips + overlayClips + audioClips + textClips + adjustmentClips).map { it.id to it.mediaIdentity }
             val snapSig = snapClips.map { it.id to it.mediaIdentity }
             // Never restore structural media lists from a stale tool snapshot if clips were deleted, added, or replaced
             if (!referencesDeleted && liveSig == snapSig) {
@@ -793,6 +1107,7 @@ public class VideoEditorState(
                     aiCutoutObjectAdjust = liveClip.aiCutoutObjectAdjust
                     aiCutoutTargetMode = liveClip.aiCutoutTargetMode
                     aiCutoutActionMode = liveClip.aiCutoutActionMode
+                    aiCutoutEngine = liveClip.aiCutoutEngine
                     aiCutoutAnchorX = liveClip.aiCutoutAnchorX
                     aiCutoutAnchorY = liveClip.aiCutoutAnchorY
                     aiCutoutCustomPoints = liveClip.aiCutoutCustomPoints
@@ -811,6 +1126,7 @@ public class VideoEditorState(
             }
             isChromaAimActive = false
             isChromaAimDragging = false
+            isComparingAdjustmentOriginal = false
         }
     }
 
@@ -1195,9 +1511,12 @@ public class VideoEditorState(
             aiCutoutAnchorX = 0.5f
             aiCutoutAnchorY = 0.5f
         }
+        val recommendedEngine = com.example.utils.MediaPipeCutoutEngine.ENGINE_SAM3_1
+        aiCutoutEngine = recommendedEngine
         updateActiveVisualClipForCutoutChroma {
             it.copy(
                 aiCutoutTargetMode = normalized,
+                aiCutoutEngine = recommendedEngine,
                 aiCutoutAnchorX = aiCutoutAnchorX,
                 aiCutoutAnchorY = aiCutoutAnchorY
             )
@@ -1207,8 +1526,24 @@ public class VideoEditorState(
 
     fun selectCutoutActionMode(actionMode: String) {
         val normalized = com.example.utils.MediaPipeCutoutEngine.normalizeActionMode(actionMode)
+        if (aiCutoutActionMode == normalized) return
         aiCutoutActionMode = normalized
         updateActiveVisualClipForCutoutChroma { it.copy(aiCutoutActionMode = normalized) }
+        val clip = getActiveVisualClipForCutoutChroma() ?: return
+        val uri = clip.uri ?: return
+        val ctx = context ?: return
+        val scope = coroutineScope ?: return
+        if (!clip.mediaType.equals("Video", ignoreCase = true) && cutoutPreviewMaskBitmap != null) {
+            schedulePhotoCutoutPrewarm(ctx, scope, clip, uri)
+        }
+    }
+
+    fun selectCutoutEngine(engine: String) {
+        val normalized = com.example.utils.MediaPipeCutoutEngine.normalizeEngine(engine)
+        if (aiCutoutEngine == normalized) return
+        aiCutoutEngine = normalized
+        updateActiveVisualClipForCutoutChroma { it.copy(aiCutoutEngine = normalized) }
+        detectCutoutPreviewMask(force = true)
     }
 
     fun updateCutoutAnchorAndDetect(normX: Float, normY: Float) {
@@ -1332,24 +1667,32 @@ public class VideoEditorState(
         detectCutoutPreviewMask()
     }
 
-    private suspend fun ensureSam2ModelsReady(ctx: android.content.Context): Boolean {
-        val alreadyVerified = com.example.utils.Sam2OnnxEngine.testBackendFactory != null ||
-            withContext(Dispatchers.IO) {
-                com.example.utils.Sam2ModelManager.areAllModelsVerified(ctx)
-            }
+    private suspend fun ensureSam2ModelsReady(
+        ctx: android.content.Context,
+        targetMode: String = aiCutoutTargetMode,
+        engine: String? = aiCutoutEngine
+    ): Boolean {
+        val alreadyVerified = withContext(Dispatchers.IO) {
+            com.example.utils.MediaPipeCutoutEngine.areModelsReadyForMode(ctx, targetMode, engine)
+        }
         if (alreadyVerified) {
             isSam2ModelInstalling = false
             sam2InstallProgress = 1f
             sam2InstallStatusText = null
             return true
         }
+        val brainLabel = if (com.example.utils.MediaPipeCutoutEngine.shouldUseMediaPipeEngine(targetMode, engine)) {
+            "MediaPipe"
+        } else {
+            "SAM 3.1"
+        }
         isSam2ModelInstalling = true
-        sam2InstallStatusText = "Checking offline SAM 2.1 models..."
-        val result = com.example.utils.Sam2ModelManager.ensureModelsInstalled(ctx) { state ->
+        sam2InstallStatusText = "Checking offline $brainLabel models..."
+        val result = com.example.utils.Sam2ModelManager.ensureModelsInstalledForEngine(ctx, targetMode, engine) { state ->
             when (state) {
                 is com.example.utils.Sam2ModelManager.InstallState.Checking -> {
                     isSam2ModelInstalling = true
-                    sam2InstallStatusText = "Verifying SAM 2.1 AI models..."
+                    sam2InstallStatusText = "Verifying $brainLabel AI models..."
                 }
                 is com.example.utils.Sam2ModelManager.InstallState.Extracting -> {
                     isSam2ModelInstalling = true
@@ -1382,7 +1725,7 @@ public class VideoEditorState(
             true
         } else {
             val msg = (result as? com.example.utils.Sam2ModelManager.InstallState.Failed)?.message
-                ?: "SAM 2.1 models are not verified on device"
+                ?: "$brainLabel models are not verified on device"
             cutoutBakeErrorMessage = msg
             notify(msg)
             false
@@ -1392,6 +1735,7 @@ public class VideoEditorState(
     fun getCutoutSignatureForClip(clip: TimelineClip, isSelected: Boolean): String {
         val targetMode = if (isSelected) aiCutoutTargetMode else clip.aiCutoutTargetMode
         val actionMode = if (isSelected) aiCutoutActionMode else clip.aiCutoutActionMode
+        val engine = if (isSelected) aiCutoutEngine else clip.aiCutoutEngine
         val anchorX = if (isSelected) aiCutoutAnchorX else clip.aiCutoutAnchorX
         val anchorY = if (isSelected) aiCutoutAnchorY else clip.aiCutoutAnchorY
         val feather = if (isSelected) aiCutoutFeather else clip.aiCutoutFeather
@@ -1409,7 +1753,8 @@ public class VideoEditorState(
             anchorY = anchorY,
             feather = feather,
             objectAdjust = objectAdjust,
-            customPoints = customPoints
+            customPoints = customPoints,
+            engine = engine
         )
     }
 
@@ -1422,14 +1767,16 @@ public class VideoEditorState(
         feather: Float,
         objectAdjust: Float,
         timestamp: Float,
-        customPoints: List<CutoutPromptPoint>
+        customPoints: List<CutoutPromptPoint>,
+        engine: String = aiCutoutEngine
     ): String {
         val isImg = clip.mediaType.equals("Photo", ignoreCase = true) || clip.mediaType.equals("Image", ignoreCase = true)
         val frameBucket = if (isImg) -1L else (timestamp.coerceAtLeast(0f) * 15f).toLong()
+        val normEngine = com.example.utils.MediaPipeCutoutEngine.normalizeEngine(engine)
         val customSig = if (customPoints.isEmpty()) "" else customPoints.joinToString(";") {
-            "${it.objectId}:${(it.normX * 1000f).toInt()}:${(it.normY * 1000f).toInt()}:${it.isPositive}"
+            "${it.objectId}:${(it.normX * 1000f).toInt()}:${(it.normY * 1000f).toInt()}:${it.isPositive}:${it.frameTimeSecs?.let { t -> (t * 100f).toInt() } ?: -1}"
         }
-        return "${clip.id}|$uri|$frameBucket|$targetMode|${(ax * 1000f).toInt()}|${(ay * 1000f).toInt()}|${feather.toInt()}|${objectAdjust.toInt()}|$customSig"
+        return "${clip.id}|$uri|$frameBucket|$normEngine|$targetMode|${(ax * 1000f).toInt()}|${(ay * 1000f).toInt()}|${feather.toInt()}|${objectAdjust.toInt()}|$customSig"
     }
 
     fun detectCutoutPreviewMask(force: Boolean = false) {
@@ -1440,6 +1787,7 @@ public class VideoEditorState(
         val scope = coroutineScope ?: return
 
         val targetMode = com.example.utils.MediaPipeCutoutEngine.normalizeTargetMode(aiCutoutTargetMode)
+        val engine = com.example.utils.MediaPipeCutoutEngine.normalizeEngine(aiCutoutEngine)
         val customPoints = aiCutoutCustomPoints.toList()
         if (targetMode == com.example.utils.MediaPipeCutoutEngine.TARGET_CUSTOM &&
             customPoints.none { it.isPositive }
@@ -1470,7 +1818,8 @@ public class VideoEditorState(
             feather = feather,
             objectAdjust = objectAdjust,
             timestamp = timestamp,
-            customPoints = customPoints
+            customPoints = customPoints,
+            engine = engine
         )
 
         if (!force) {
@@ -1486,6 +1835,9 @@ public class VideoEditorState(
         }
 
         lastRequestedCutoutPreviewKey = requestKey
+        cutoutPrewarmJob?.cancel()
+        cutoutPrewarmJob = null
+        lastPrewarmedCutoutSignature = null
         val prevWorker = lastCutoutWorkerJob?.takeIf { !it.isCompleted }
         val seq = ++activeCutoutDetectSeq
         cutoutDetectJob?.cancel()
@@ -1496,7 +1848,7 @@ public class VideoEditorState(
                 prevWorker?.cancelAndJoin()
                 if (seq != activeCutoutDetectSeq) return@launch
 
-                val modelsOk = ensureSam2ModelsReady(ctx)
+                val modelsOk = ensureSam2ModelsReady(ctx, targetMode, engine)
                 if (!modelsOk) {
                     if (seq == activeCutoutDetectSeq) {
                         lastRequestedCutoutPreviewKey = null
@@ -1514,8 +1866,13 @@ public class VideoEditorState(
                     anchorY = ay,
                     featherRadius = feather,
                     objectAdjust = objectAdjust,
-                    maxPreviewDim = com.example.utils.CutoutSegmentationHelper.MAX_CUTOUT_PREVIEW_DIM,
-                    customPoints = customPoints
+                    maxPreviewDim = if (mediaType.equals("Video", ignoreCase = true)) {
+                        com.example.utils.CutoutSegmentationHelper.MAX_CUTOUT_PREVIEW_DIM
+                    } else {
+                        com.example.utils.CutoutSegmentationHelper.MAX_PHOTO_HIGHLIGHT_PREVIEW_DIM
+                    },
+                    customPoints = customPoints,
+                    cutoutEngine = engine
                 )
                 if (seq == activeCutoutDetectSeq) {
                     cutoutPreviewMaskBitmap = bmp
@@ -1523,6 +1880,9 @@ public class VideoEditorState(
                     lastCompletedCutoutPreviewKey = if (bmp != null) requestKey else null
                     cutoutBakeErrorMessage = null
                     isCutoutPreviewDetecting = false
+                    if (bmp != null && !mediaType.equals("Video", ignoreCase = true)) {
+                        schedulePhotoCutoutPrewarm(ctx, scope, clip, uri)
+                    }
                 }
             } catch (ce: CancellationException) {
                 if (seq == activeCutoutDetectSeq) {
@@ -1546,6 +1906,81 @@ public class VideoEditorState(
         lastCutoutWorkerJob = newDetectJob
     }
 
+    private fun schedulePhotoCutoutPrewarm(
+        ctx: android.content.Context,
+        scope: CoroutineScope,
+        clip: TimelineClip,
+        uri: android.net.Uri
+    ) {
+        val targetMode = com.example.utils.MediaPipeCutoutEngine.normalizeTargetMode(aiCutoutTargetMode)
+        val actionMode = com.example.utils.MediaPipeCutoutEngine.normalizeActionMode(aiCutoutActionMode)
+        val engine = com.example.utils.MediaPipeCutoutEngine.normalizeEngine(aiCutoutEngine)
+        val ax = aiCutoutAnchorX.coerceIn(0.01f, 0.99f)
+        val ay = aiCutoutAnchorY.coerceIn(0.01f, 0.99f)
+        val feather = aiCutoutFeather.coerceIn(0f, 30f)
+        val objectAdjust = aiCutoutObjectAdjust.coerceIn(0f, 100f)
+        val customPoints = aiCutoutCustomPoints.toList()
+        if (targetMode == com.example.utils.MediaPipeCutoutEngine.TARGET_CUSTOM &&
+            customPoints.none { it.isPositive }
+        ) {
+            return
+        }
+        val prewarmSig = com.example.utils.CutoutFrameBaker.buildCutoutSignature(
+            clipId = clip.id,
+            uriString = uri.toString(),
+            sourceOffsetSecs = clip.sourceOffsetSecs,
+            durationSecs = clip.durationSecs,
+            speedMultiplier = clip.speedMultiplier,
+            targetMode = targetMode,
+            actionMode = actionMode,
+            anchorX = ax,
+            anchorY = ay,
+            feather = feather,
+            objectAdjust = objectAdjust,
+            customPoints = customPoints,
+            engine = engine
+        )
+        if (lastPrewarmedCutoutSignature == prewarmSig &&
+            (cutoutPrewarmJob?.isActive == true || com.example.utils.CutoutSegmentationHelper.getPrewarmedPhotoCutout(prewarmSig) != null)
+        ) {
+            return
+        }
+        cutoutPrewarmJob?.cancel()
+        lastPrewarmedCutoutSignature = prewarmSig
+        val enableChroma = chromaKeyEnabled
+        val chromaColor = chromaCustomColor.toArgb()
+        val chromaThresh = chromaKeyThreshold
+        val chromaFeather = chromaKeyFeather
+        val chromaSpill = chromaKeySpill
+        val mediaType = clip.mediaType
+        val clipId = clip.id
+
+        cutoutPrewarmJob = scope.launch(Dispatchers.Default) {
+            runCatching {
+                com.example.utils.CutoutSegmentationHelper.prewarmPhotoCutout(
+                    context = ctx,
+                    clipId = clipId,
+                    uri = uri,
+                    mediaType = mediaType,
+                    targetMode = targetMode,
+                    actionMode = actionMode,
+                    anchorX = ax,
+                    anchorY = ay,
+                    feather = feather,
+                    objectAdjust = objectAdjust,
+                    customPoints = customPoints,
+                    signature = prewarmSig,
+                    enableChroma = enableChroma,
+                    chromaKeyColorInt = chromaColor,
+                    chromaThreshold = chromaThresh,
+                    chromaFeather = chromaFeather,
+                    chromaSpill = chromaSpill,
+                    cutoutEngine = engine
+                )
+            }
+        }
+    }
+
     private fun restoreClipCutoutEnabledFlag(clipId: String, prevEnabled: Boolean) {
         mainClips = mainClips.map { if (it.id == clipId) it.copy(aiCutoutEnabled = prevEnabled) else it }
         overlayClips = overlayClips.map { if (it.id == clipId) it.copy(aiCutoutEnabled = prevEnabled) else it }
@@ -1562,6 +1997,9 @@ public class VideoEditorState(
         cutoutPreviewDebounceJob = null
         cutoutDetectJob?.cancel()
         cutoutDetectJob = null
+        cutoutPrewarmJob?.cancel()
+        cutoutPrewarmJob = null
+        lastPrewarmedCutoutSignature = null
         cutoutBakeJob?.cancel()
         cutoutBakeJob = null
         if (lastCutoutWorkerJob?.isCompleted == true) {
@@ -1600,6 +2038,7 @@ public class VideoEditorState(
 
         val normTarget = com.example.utils.MediaPipeCutoutEngine.normalizeTargetMode(aiCutoutTargetMode)
         val normAction = com.example.utils.MediaPipeCutoutEngine.normalizeActionMode(aiCutoutActionMode)
+        val normEngine = com.example.utils.MediaPipeCutoutEngine.normalizeEngine(aiCutoutEngine)
         val ax = aiCutoutAnchorX.coerceIn(0.01f, 0.99f)
         val ay = aiCutoutAnchorY.coerceIn(0.01f, 0.99f)
         val feather = aiCutoutFeather.coerceIn(0f, 30f)
@@ -1607,7 +2046,7 @@ public class VideoEditorState(
         val customPoints = aiCutoutCustomPoints.toList()
         Log.d(
             "CutoutExecution",
-            "button_click clip=${clip.id} track=${clip.trackType} type=${clip.mediaType} target=$normTarget action=$normAction customPts=${customPoints.size}"
+            "button_click clip=${clip.id} track=${clip.trackType} type=${clip.mediaType} target=$normTarget action=$normAction engine=$normEngine customPts=${customPoints.size}"
         )
         if (normTarget == com.example.utils.MediaPipeCutoutEngine.TARGET_CUSTOM &&
             customPoints.none { it.isPositive }
@@ -1625,6 +2064,7 @@ public class VideoEditorState(
 
         aiCutoutTargetMode = normTarget
         aiCutoutActionMode = normAction
+        aiCutoutEngine = normEngine
         aiCutoutAnchorX = ax
         aiCutoutAnchorY = ay
         aiCutoutFeather = feather
@@ -1638,11 +2078,13 @@ public class VideoEditorState(
             aiCutoutObjectAdjust = objectAdjust,
             aiCutoutTargetMode = normTarget,
             aiCutoutActionMode = normAction,
+            aiCutoutEngine = normEngine,
             aiCutoutAnchorX = ax,
             aiCutoutAnchorY = ay,
             aiCutoutCustomPoints = customPoints
         )
         if (isVideoClip) {
+            isPlaying = false
             aiCutoutEnabled = true
         }
         when (clip.trackType.lowercase()) {
@@ -1682,21 +2124,36 @@ public class VideoEditorState(
             return
         }
         val signature = getCutoutSignatureForClip(clip, isSelected = true)
-        if (completedCutoutSignatures[clip.id] == signature &&
-            com.example.utils.CutoutFrameBaker.hasBakedManifest(ctx, clip.id, signature)
+        val prewarmed = com.example.utils.CutoutSegmentationHelper.getPrewarmedPhotoCutout(signature)
+        if ((completedCutoutSignatures[clip.id] == signature &&
+                com.example.utils.CutoutFrameBaker.hasBakedManifest(ctx, clip.id, signature)) ||
+            (prewarmed != null && prewarmed.bitmap != null)
         ) {
+            if (prewarmed?.bitmap != null) {
+                com.example.utils.CutoutFrameBaker.enqueueAsyncPhotoCutoutSave(ctx, clip.id, signature, prewarmed.bitmap)
+            }
+            completedCutoutSignatures = completedCutoutSignatures + (clip.id to signature)
             aiCutoutEnabled = true
             mainClips = mainClips.map { if (it.id == clip.id) it.copy(aiCutoutEnabled = true) else it }
             overlayClips = overlayClips.map { if (it.id == clip.id) it.copy(aiCutoutEnabled = true) else it }
             cutoutBakeErrorMessage = null
             cutoutBakeVersion++
-            commitToolSession("AI Cutout (${clip.name})")
-            activeToolSetting = null
-            Log.d("CutoutExecution", "photo_cache_hit clip=${clip.id} sig=$signature")
+            if (toolSessionName.equals("Cutout", ignoreCase = true)) {
+                commitToolSession("AI Cutout (${clip.name})")
+            }
+            if (activeToolSetting == "Cutout") {
+                activeToolSetting = null
+            }
+            Log.d("CutoutExecution", "photo_instant_ram_hit clip=${clip.id} sig=$signature prewarmed=${prewarmed != null}")
             notify("✓ Cutout applied to photo")
             return
         }
 
+        val matchingPrewarmActive = lastPrewarmedCutoutSignature == signature && cutoutPrewarmJob?.isActive == true
+        if (!matchingPrewarmActive) {
+            cutoutPrewarmJob?.cancel()
+            cutoutPrewarmJob = null
+        }
         val prevWorker = lastCutoutWorkerJob?.takeIf { !it.isCompleted }
         activeCutoutSessionId++
         cutoutBakeJob?.cancel()
@@ -1704,6 +2161,7 @@ public class VideoEditorState(
         val clipId = clip.id
         val targetMode = aiCutoutTargetMode
         val actionMode = aiCutoutActionMode
+        val engine = aiCutoutEngine
         val anchorX = aiCutoutAnchorX
         val anchorY = aiCutoutAnchorY
         val feather = aiCutoutFeather
@@ -1729,7 +2187,7 @@ public class VideoEditorState(
                 if (sessionId != activeCutoutSessionId || (mainClips + overlayClips).none { it.id == clipId }) {
                     return@launch
                 }
-                val modelsOk = ensureSam2ModelsReady(ctx)
+                val modelsOk = ensureSam2ModelsReady(ctx, targetMode, engine)
                 if (!modelsOk) {
                     if (sessionId == activeCutoutSessionId) {
                         isCutoutBaking = false
@@ -1740,7 +2198,7 @@ public class VideoEditorState(
                     return@launch
                 }
 
-                val res = com.example.utils.CutoutSegmentationHelper.bakePhotoCutout(
+                val res = com.example.utils.CutoutSegmentationHelper.executeInstantPhotoCutout(
                     context = ctx,
                     clipId = clipId,
                     uri = uri,
@@ -1757,7 +2215,8 @@ public class VideoEditorState(
                     chromaKeyColorInt = chromaColorArgb,
                     chromaThreshold = chromaThreshold,
                     chromaFeather = chromaFeather,
-                    chromaSpill = chromaSpill
+                    chromaSpill = chromaSpill,
+                    cutoutEngine = engine
                 )
 
                 if (sessionId != activeCutoutSessionId || (mainClips + overlayClips).none { it.id == clipId }) {
@@ -1867,6 +2326,7 @@ public class VideoEditorState(
         val speed = clip.speedMultiplier.coerceIn(0.1f, 8f)
         val targetMode = if (isSelected) aiCutoutTargetMode else clip.aiCutoutTargetMode
         val actionMode = if (isSelected) aiCutoutActionMode else clip.aiCutoutActionMode
+        val engine = if (isSelected) aiCutoutEngine else clip.aiCutoutEngine
         val anchorX = if (isSelected) aiCutoutAnchorX else clip.aiCutoutAnchorX
         val anchorY = if (isSelected) aiCutoutAnchorY else clip.aiCutoutAnchorY
         val feather = if (isSelected) aiCutoutFeather else clip.aiCutoutFeather
@@ -1891,7 +2351,7 @@ public class VideoEditorState(
                     return@launch
                 }
 
-                val modelsOk = ensureSam2ModelsReady(ctx)
+                val modelsOk = ensureSam2ModelsReady(ctx, targetMode, engine)
                 if (!modelsOk) {
                     if (sessionId == activeCutoutSessionId) {
                         isCutoutBaking = false
@@ -1940,7 +2400,8 @@ public class VideoEditorState(
                             cutoutTotalFrames = total
                             cutoutProgressPercent = pct
                         }
-                    }
+                    },
+                    engine = engine
                 )
 
                 if (sessionId != activeCutoutSessionId ||
@@ -2074,6 +2535,9 @@ public class VideoEditorState(
         cutoutPreviewDebounceJob = null
         cutoutDetectJob?.cancel()
         cutoutDetectJob = null
+        cutoutPrewarmJob?.cancel()
+        cutoutPrewarmJob = null
+        lastPrewarmedCutoutSignature = null
         cutoutPreviewMaskBitmap = null
         cutoutPreviewClipId = null
         lastRequestedCutoutPreviewKey = null
@@ -2663,6 +3127,7 @@ public class VideoEditorState(
                 aiCutoutObjectAdjust = clip.aiCutoutObjectAdjust
                 aiCutoutTargetMode = clip.aiCutoutTargetMode
                 aiCutoutActionMode = clip.aiCutoutActionMode
+                aiCutoutEngine = clip.aiCutoutEngine
                 aiCutoutAnchorX = clip.aiCutoutAnchorX
                 aiCutoutAnchorY = clip.aiCutoutAnchorY
                 aiCutoutCustomPoints = clip.aiCutoutCustomPoints
@@ -2713,6 +3178,7 @@ public class VideoEditorState(
                 aiCutoutObjectAdjust = clip.aiCutoutObjectAdjust
                 aiCutoutTargetMode = clip.aiCutoutTargetMode
                 aiCutoutActionMode = clip.aiCutoutActionMode
+                aiCutoutEngine = clip.aiCutoutEngine
                 aiCutoutAnchorX = clip.aiCutoutAnchorX
                 aiCutoutAnchorY = clip.aiCutoutAnchorY
                 aiCutoutCustomPoints = clip.aiCutoutCustomPoints
@@ -2738,6 +3204,16 @@ public class VideoEditorState(
                 effectIntensity = clip.effectIntensity
                 selectedFilterName = clip.appliedFilter
                 filterIntensity = clip.filterIntensity
+            }
+            "adjustment" -> {
+                val clip = adjustmentClips.find { it.id == clipId } ?: return
+                autoAdjustBaseParams = null
+                autoAdjustIntensity = 100f
+                if (activeToolSetting == null) {
+                    activeToolSetting = "Adjustment"
+                    beginToolSession("Adjustment")
+                }
+                notify("Selected Adjustment Layer '${clip.name}'")
             }
         }
     }
@@ -3213,7 +3689,7 @@ public class VideoEditorState(
         )
     }
 
-    private var _trackOrder by mutableStateOf(listOf("main", "overlay", "effect", "audio", "text"))
+    private var _trackOrder by mutableStateOf(listOf("adjustment", "main", "overlay", "effect", "audio", "text"))
     var trackOrder: List<String>
         get() = _trackOrder
         set(value) {
@@ -3237,6 +3713,9 @@ public class VideoEditorState(
         for (rawKey in order) {
             when (rawKey.lowercase()) {
                 "null_layer" -> if (hasNullLayer) result.add("null_layer")
+                "adjustment" -> {
+                    adjustmentClips.sortedByDescending { it.laneIndex }.forEach { result.add("clip:${it.id}") }
+                }
                 "main" -> {
                     if (mainClips.isNotEmpty()) {
                         mainClips.forEach { result.add("clip:${it.id}") }
@@ -3267,6 +3746,7 @@ public class VideoEditorState(
             }
         }
         if (hasNullLayer && "null_layer" !in result) result.add(0, "null_layer")
+        adjustmentClips.sortedByDescending { it.laneIndex }.forEach { if ("clip:${it.id}" !in result) result.add("clip:${it.id}") }
         mainClips.forEach { if ("clip:${it.id}" !in result) result.add("clip:${it.id}") }
         overlayClips.sortedByDescending { it.laneIndex }.forEach { if ("clip:${it.id}" !in result) result.add("clip:${it.id}") }
         textClips.sortedByDescending { it.laneIndex }.forEach { if ("clip:${it.id}" !in result) result.add("clip:${it.id}") }
@@ -3288,7 +3768,7 @@ public class VideoEditorState(
             val tType = clip?.trackType ?: token.removePrefix("legacy:")
             when (tType) {
                 "null_layer" -> kept.add(0, token)
-                "overlay", "text", "effect" -> {
+                "adjustment", "overlay", "text", "effect" -> {
                     val insertIdx = if (kept.firstOrNull() == "null_layer") 1 else 0
                     kept.add(insertIdx.coerceAtMost(kept.size), token)
                 }
@@ -3318,7 +3798,7 @@ public class VideoEditorState(
         }.toMutableList()
         when (trackType.lowercase()) {
             "null_layer" -> current.add(0, token)
-            "overlay", "text", "effect" -> {
+            "adjustment", "overlay", "text", "effect" -> {
                 val insertIdx = if (current.firstOrNull() == "null_layer") 1 else 0
                 current.add(insertIdx.coerceAtMost(current.size), token)
             }
@@ -3358,6 +3838,7 @@ public class VideoEditorState(
             ?: overlayClips.find { it.id == cid }
             ?: textClips.find { it.id == cid }
             ?: effectClips.find { it.id == cid }
+            ?: adjustmentClips.find { it.id == cid }
             ?: audioClips.find { it.id == cid }
     }
 
@@ -3499,6 +3980,10 @@ public class VideoEditorState(
                 val targetId = clipId ?: selectedClipId?.takeIf { selectedTrackType == "effect" } ?: effectClips.firstOrNull()?.id
                 effectClips = effectClips.map { if (it.id == targetId) it.copy(name = cleanName) else it }
             }
+            "adjustment" -> {
+                val targetId = clipId ?: selectedClipId?.takeIf { selectedTrackType == "adjustment" } ?: adjustmentClips.firstOrNull()?.id
+                adjustmentClips = adjustmentClips.map { if (it.id == targetId) it.copy(name = cleanName) else it }
+            }
         }
         notify("Layer renamed to '$cleanName'")
     }
@@ -3513,6 +3998,7 @@ public class VideoEditorState(
             "audio" -> audioClips
             "text" -> textClips
             "effect" -> effectClips
+            "adjustment" -> adjustmentClips
             else -> emptyList()
         }
         val deadIds: Set<String> = deadClips.map { it.id }.toSet()
@@ -3550,6 +4036,9 @@ public class VideoEditorState(
                 selectedFilterName = "None"
                 isShakeEffectEnabled = false
                 blurEffectAmount = 0f
+            }
+            "adjustment" -> {
+                adjustmentClips = emptyList()
             }
             "null_layer" -> {
                 hasNullLayer = false
@@ -3592,6 +4081,7 @@ public class VideoEditorState(
                 "audio" -> audioClips = audioClips.map { if (it.id == clipId) it.copy(isHidden = nextHidden) else it }
                 "text" -> textClips = textClips.map { if (it.id == clipId) it.copy(isHidden = nextHidden) else it }
                 "effect" -> effectClips = effectClips.map { if (it.id == clipId) it.copy(isHidden = nextHidden) else it }
+                "adjustment" -> adjustmentClips = adjustmentClips.map { if (it.id == clipId) it.copy(isHidden = nextHidden) else it }
             }
         } else {
             val isCurrentlyHidden = hiddenTracks.contains(key)
@@ -3615,6 +4105,7 @@ public class VideoEditorState(
                 "audio" -> audioClips = audioClips.map { if (it.id == clipId) it.copy(lockState = nextLock) else it }
                 "text" -> textClips = textClips.map { if (it.id == clipId) it.copy(lockState = nextLock) else it }
                 "effect" -> effectClips = effectClips.map { if (it.id == clipId) it.copy(lockState = nextLock) else it }
+                "adjustment" -> adjustmentClips = adjustmentClips.map { if (it.id == clipId) it.copy(lockState = nextLock) else it }
             }
         } else {
             val currentlyLocked = lockedTracks.contains(key)
@@ -3795,6 +4286,8 @@ public class VideoEditorState(
             overlayClips = overlayClips.map { it.copy() },
             textClips = textClips.map { it.copy() },
             effectClips = effectClips.map { it.copy() },
+            adjustmentClips = adjustmentClips.map { it.copy() },
+            globalColorAdjust = globalColorAdjust,
             mainMediaName = mainMediaName,
             mainMediaUri = mainMediaUri,
             mainMediaType = mainMediaType,
@@ -3867,6 +4360,7 @@ public class VideoEditorState(
             aiCutoutObjectAdjust = aiCutoutObjectAdjust,
             aiCutoutTargetMode = aiCutoutTargetMode,
             aiCutoutActionMode = aiCutoutActionMode,
+            aiCutoutEngine = aiCutoutEngine,
             aiCutoutAnchorX = aiCutoutAnchorX,
             aiCutoutAnchorY = aiCutoutAnchorY,
             aiCutoutCustomPoints = aiCutoutCustomPoints.toList(),
@@ -3908,6 +4402,8 @@ public class VideoEditorState(
         overlayClips = state.overlayClips.map { it.copy() }
         textClips = state.textClips.map { it.copy() }
         effectClips = state.effectClips.map { it.copy() }
+        adjustmentClips = state.adjustmentClips.map { it.copy() }
+        globalColorAdjust = state.globalColorAdjust
         mainMediaName = state.mainMediaName
         mainMediaUri = state.mainMediaUri
         mainMediaType = state.mainMediaType
@@ -3980,6 +4476,7 @@ public class VideoEditorState(
         aiCutoutObjectAdjust = state.aiCutoutObjectAdjust
         aiCutoutTargetMode = state.aiCutoutTargetMode
         aiCutoutActionMode = state.aiCutoutActionMode
+        aiCutoutEngine = state.aiCutoutEngine
         aiCutoutAnchorX = state.aiCutoutAnchorX
         aiCutoutAnchorY = state.aiCutoutAnchorY
         aiCutoutCustomPoints = state.aiCutoutCustomPoints.toList()
@@ -4010,7 +4507,7 @@ public class VideoEditorState(
         nullCameraZoom = state.nullCameraZoom
         nullCameraRotation = state.nullCameraRotation
         nullCamera3DTilt = state.nullCamera3DTilt
-        val liveClips = mainClips + overlayClips + audioClips + textClips + effectClips
+        val liveClips = mainClips + overlayClips + audioClips + textClips + effectClips + adjustmentClips
         deletedClipIds.removeAll(liveClips.map { it.id }.toSet())
         deletedMediaIdentities.removeAll(liveClips.map { it.mediaIdentity }.toSet())
         if (isChromaBaking) {
@@ -4229,6 +4726,7 @@ public class VideoEditorState(
             "text" -> textClips
             "audio" -> audioClips
             "effect" -> effectClips
+            "adjustment" -> adjustmentClips
             else -> emptyList()
         }
         return if (effectiveClipId != null) {
@@ -4993,6 +5491,7 @@ public class VideoEditorState(
             val targetTrack = selectedTrackType ?: run {
                 if (mainClips.any { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs }) "main"
                 else if (overlayClips.any { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs }) "overlay"
+                else if (adjustmentClips.any { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs }) "adjustment"
                 else if (effectClips.any { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs }) "effect"
                 else if (audioClips.any { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs }) "audio"
                 else if (textClips.any { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs }) "text"
@@ -5006,6 +5505,7 @@ public class VideoEditorState(
                     "overlay" -> overlayClips.find { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs } ?: overlayClips.firstOrNull()
                     "text" -> textClips.find { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs } ?: textClips.firstOrNull()
                     "effect" -> effectClips.find { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs } ?: effectClips.firstOrNull()
+                    "adjustment" -> adjustmentClips.find { currentTimeSecs >= it.startSecs && currentTimeSecs <= it.startSecs + it.durationSecs } ?: adjustmentClips.firstOrNull()
                     else -> null
                 }
 
@@ -5057,6 +5557,10 @@ public class VideoEditorState(
                             effectClips = effectClips.filter { it.id != deadId }
                             deletedClipIds.add(deadId)
                         }
+                        "adjustment" -> {
+                            adjustmentClips = adjustmentClips.filter { it.id != deadId }
+                            deletedClipIds.add(deadId)
+                        }
                     }
                     deletedDesc = "'${clipAtPlayhead.name}'"
                     deletedSomething = true
@@ -5102,7 +5606,8 @@ public class VideoEditorState(
         val overlayMatch = overlayClips.find { it.id == targetClipId }
         val textMatch = textClips.find { it.id == targetClipId }
         val effectMatch = effectClips.find { it.id == targetClipId }
-        if (mainMatch == null && audioMatch == null && overlayMatch == null && textMatch == null && effectMatch == null) {
+        val adjustmentMatch = adjustmentClips.find { it.id == targetClipId }
+        if (mainMatch == null && audioMatch == null && overlayMatch == null && textMatch == null && effectMatch == null && adjustmentMatch == null) {
             return false
         }
 
@@ -5165,6 +5670,11 @@ public class VideoEditorState(
             deletedDesc = "Effect '${effectMatch.name}'"
             deletedClipIds.add(effectMatch.id)
         }
+        if (adjustmentMatch != null) {
+            adjustmentClips = adjustmentClips.filter { it.id != targetClipId }
+            deletedDesc = "Adjustment '${adjustmentMatch.name}'"
+            deletedClipIds.add(adjustmentMatch.id)
+        }
         if (selectedClipId == targetClipId) {
             selectedClipId = null
             selectedTrackType = null
@@ -5224,10 +5734,11 @@ public class VideoEditorState(
             chromaKeyFeather = 15f
             chromaKeySpill = 20f
             aiCutoutEnabled = false
-            aiCutoutFeather = 10f
+            aiCutoutFeather = 0f
             aiCutoutObjectAdjust = 50f
             aiCutoutTargetMode = "Object"
             aiCutoutActionMode = "KEEP_OBJECT"
+            aiCutoutEngine = com.example.utils.MediaPipeCutoutEngine.ENGINE_SAM3_1
             aiCutoutAnchorX = 0.5f
             aiCutoutAnchorY = 0.5f
             aiCutoutCustomPoints = emptyList()
@@ -5268,10 +5779,11 @@ public class VideoEditorState(
             chromaKeyFeather = 15f
             chromaKeySpill = 20f
             aiCutoutEnabled = false
-            aiCutoutFeather = 10f
+            aiCutoutFeather = 0f
             aiCutoutObjectAdjust = 50f
             aiCutoutTargetMode = "Object"
             aiCutoutActionMode = "KEEP_OBJECT"
+            aiCutoutEngine = com.example.utils.MediaPipeCutoutEngine.ENGINE_SAM3_1
             aiCutoutAnchorX = 0.5f
             aiCutoutAnchorY = 0.5f
             aiCutoutCustomPoints = emptyList()
@@ -5292,6 +5804,8 @@ public class VideoEditorState(
             "audio" -> audioClips
             "overlay" -> overlayClips
             "text" -> textClips
+            "effect" -> effectClips
+            "adjustment" -> adjustmentClips
             else -> mainClips
         }
 
@@ -5370,6 +5884,7 @@ public class VideoEditorState(
                 "overlay" -> overlayClips = updatedClips
                 "text" -> textClips = updatedClips
                 "effect" -> effectClips = updatedClips
+                "adjustment" -> adjustmentClips = updatedClips
             }
 
             if (hasCustomPerLayerOrder) {
@@ -5384,10 +5899,66 @@ public class VideoEditorState(
                 }
             }
 
+            if (targetClip.aiCutoutEnabled) {
+                inheritBakedCutoutSlice(sourceClip = targetClip, destClip = clip1)
+                inheritBakedCutoutSlice(sourceClip = targetClip, destClip = clip2)
+            }
+
             selectedClipId = clip2.id
             selectedTrackType = activeTrack
             currentTimeSecs = splitPoint
             notify("Clip split into '${clip1.name}' & '${clip2.name}' at 00:${String.format("%04.1f", splitPoint)}s")
+        }
+    }
+
+    internal fun inheritBakedCutoutSlice(sourceClip: TimelineClip, destClip: TimelineClip) {
+        val ctx = context ?: return
+        val uriStr = sourceClip.uri?.toString().orEmpty()
+        if (uriStr.isEmpty()) return
+        val oldSig = com.example.utils.CutoutFrameBaker.buildCutoutSignature(
+            clipId = sourceClip.id,
+            uriString = uriStr,
+            sourceOffsetSecs = sourceClip.sourceOffsetSecs,
+            durationSecs = sourceClip.durationSecs,
+            speedMultiplier = sourceClip.speedMultiplier,
+            targetMode = sourceClip.aiCutoutTargetMode,
+            actionMode = sourceClip.aiCutoutActionMode,
+            anchorX = sourceClip.aiCutoutAnchorX,
+            anchorY = sourceClip.aiCutoutAnchorY,
+            feather = sourceClip.aiCutoutFeather,
+            objectAdjust = sourceClip.aiCutoutObjectAdjust,
+            customPoints = sourceClip.aiCutoutCustomPoints,
+            engine = sourceClip.aiCutoutEngine
+        )
+        if (!com.example.utils.CutoutFrameBaker.hasBakedManifest(ctx, sourceClip.id, oldSig)) return
+        val newSig = com.example.utils.CutoutFrameBaker.buildCutoutSignature(
+            clipId = destClip.id,
+            uriString = destClip.uri?.toString().orEmpty(),
+            sourceOffsetSecs = destClip.sourceOffsetSecs,
+            durationSecs = destClip.durationSecs,
+            speedMultiplier = destClip.speedMultiplier,
+            targetMode = destClip.aiCutoutTargetMode,
+            actionMode = destClip.aiCutoutActionMode,
+            anchorX = destClip.aiCutoutAnchorX,
+            anchorY = destClip.aiCutoutAnchorY,
+            feather = destClip.aiCutoutFeather,
+            objectAdjust = destClip.aiCutoutObjectAdjust,
+            customPoints = destClip.aiCutoutCustomPoints,
+            engine = destClip.aiCutoutEngine
+        )
+        if (com.example.utils.CutoutFrameBaker.linkBakedSlice(
+                context = ctx,
+                sourceClipId = sourceClip.id,
+                sourceSignature = oldSig,
+                sourceOffsetSecs = sourceClip.sourceOffsetSecs,
+                destClipId = destClip.id,
+                destSignature = newSig,
+                destSourceOffsetSecs = destClip.sourceOffsetSecs,
+                destDurationSecs = destClip.durationSecs
+            )
+        ) {
+            completedCutoutSignatures = completedCutoutSignatures + (destClip.id to newSig)
+            cutoutBakeVersion++
         }
     }
 
@@ -5408,11 +5979,15 @@ public class VideoEditorState(
                     val deltaStart = inPoint - targetClip.startSecs
                     mainClips = mainClips.map { c ->
                         if (c.id == targetClip.id) {
-                            c.copy(
+                            val trimmed = c.copy(
                                 startSecs = inPoint,
                                 durationSecs = newDuration,
                                 sourceOffsetSecs = (c.sourceOffsetSecs + deltaStart).coerceAtLeast(0f)
                             )
+                            if (c.aiCutoutEnabled) {
+                                inheritBakedCutoutSlice(sourceClip = c, destClip = trimmed)
+                            }
+                            trimmed
                         } else c
                     }
                 } else if (mainMediaUri != null) {
@@ -5456,11 +6031,15 @@ public class VideoEditorState(
                     val deltaStart = inPoint - targetClip.startSecs
                     overlayClips = overlayClips.map { c ->
                         if (c.id == targetClip.id) {
-                            c.copy(
+                            val trimmed = c.copy(
                                 startSecs = inPoint,
                                 durationSecs = newDuration,
                                 sourceOffsetSecs = (c.sourceOffsetSecs + deltaStart).coerceAtLeast(0f)
                             )
+                            if (c.aiCutoutEnabled) {
+                                inheritBakedCutoutSlice(sourceClip = c, destClip = trimmed)
+                            }
+                            trimmed
                         } else c
                     }
                 }
@@ -5495,6 +6074,7 @@ public class VideoEditorState(
             "overlay" -> overlayClips
             "text" -> textClips
             "effect" -> effectClips
+            "adjustment" -> adjustmentClips
             else -> mainClips
         }
         return (if (selectedClipId != null) list.find { it.id == selectedClipId } else null)
@@ -5511,6 +6091,7 @@ public class VideoEditorState(
             "overlay" -> overlayClips = overlayClips.map { if (it.id == target.id) transform(it) else it }
             "text" -> textClips = textClips.map { if (it.id == target.id) transform(it) else it }
             "effect" -> effectClips = effectClips.map { if (it.id == target.id) transform(it) else it }
+            "adjustment" -> adjustmentClips = adjustmentClips.map { if (it.id == target.id) transform(it) else it }
         }
     }
 
@@ -7646,7 +8227,7 @@ public class VideoEditorState(
         saveHistorySnapshot("Reset All Edits")
         isPlaying = false
         currentTimeSecs = 0f
-        val allRemoved = mainClips + overlayClips + audioClips + textClips + effectClips
+        val allRemoved = mainClips + overlayClips + audioClips + textClips + effectClips + adjustmentClips
         allRemoved.forEach { c ->
             deletedClipIds.add(c.id)
             deletedMediaIdentities.add(c.mediaIdentity)
@@ -7659,6 +8240,11 @@ public class VideoEditorState(
         overlayClips = emptyList()
         textClips = emptyList()
         effectClips = emptyList()
+        adjustmentClips = emptyList()
+        globalColorAdjust = com.example.utils.ColorAdjustParams()
+        isComparingAdjustmentOriginal = false
+        autoAdjustBaseParams = null
+        autoAdjustIntensity = 100f
         mainMediaName = null
         mainMediaUri = null
         mainMediaType = "Video"
@@ -7730,10 +8316,11 @@ public class VideoEditorState(
         isChromaAimActive = false
         isChromaAimDragging = false
         aiCutoutEnabled = false
-        aiCutoutFeather = 10f
+        aiCutoutFeather = 0f
         aiCutoutObjectAdjust = 50f
         aiCutoutTargetMode = "Object"
         aiCutoutActionMode = "KEEP_OBJECT"
+        aiCutoutEngine = com.example.utils.MediaPipeCutoutEngine.ENGINE_SAM3_1
         aiCutoutAnchorX = 0.5f
         aiCutoutAnchorY = 0.5f
         aiCutoutCustomPoints = emptyList()

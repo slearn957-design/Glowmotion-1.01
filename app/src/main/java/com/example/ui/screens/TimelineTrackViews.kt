@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Title
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -2775,6 +2776,383 @@ fun TextClipsTrackRow(
                             modifier = Modifier.size(12.dp)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdjustmentClipsTrackRow(
+    clips: List<TimelineClip>,
+    selectedClipId: String?,
+    selectedTrackType: String?,
+    tickWidthPx: Float,
+    isDark: Boolean,
+    onSelectClip: (TimelineClip) -> Unit,
+    onMoveClip: (String, Float) -> Unit,
+    onTrimClip: (String, Float, Float) -> Unit,
+    onAutoScrollTimeline: ((Float) -> Unit)? = null,
+    onTrackDragStart: ((String) -> Unit)? = null,
+    onTrackDrag: ((String, Float) -> Unit)? = null,
+    onTrackDragEnd: ((String) -> Unit)? = null,
+    trackHeight: androidx.compose.ui.unit.Dp = 30.dp,
+    state: VideoEditorState? = null,
+    startPadding: androidx.compose.ui.unit.Dp = 0.dp
+) {
+    val themeState = LocalAppThemeState.current
+    val haptic = LocalHapticFeedback.current
+    val accentPurple = Color(0xFFA855F7)
+
+    if (clips.isEmpty()) return
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(trackHeight)
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = {
+                    state?.selectedTrackType = null
+                    state?.selectedClipId = null
+                })
+            }
+    ) {
+        val density = LocalDensity.current
+        clips.forEachIndexed { index, clip ->
+            val isSelected = selectedTrackType == "adjustment" && selectedClipId == clip.id
+            val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(36.dp)
+
+            val currentClip by rememberUpdatedState(clip)
+            val currentTickWidthPx by rememberUpdatedState(tickWidthPx)
+            val currentOnSelectClip by rememberUpdatedState(onSelectClip)
+            val currentOnMoveClip by rememberUpdatedState(onMoveClip)
+            val currentOnTrimClip by rememberUpdatedState(onTrimClip)
+            val currentOnTrackDragStart by rememberUpdatedState(onTrackDragStart)
+            val currentOnTrackDrag by rememberUpdatedState(onTrackDrag)
+            val currentOnTrackDragEnd by rememberUpdatedState(onTrackDragEnd)
+
+            var isDragging by remember(clip.id) { mutableStateOf(false) }
+            var dragCurrentStartSecs by remember(clip.id) { mutableStateOf(clip.startSecs.coerceAtLeast(0f)) }
+            var initialClipStartSecs by remember(clip.id) { mutableStateOf(clip.startSecs.coerceAtLeast(0f)) }
+            var accumulatedDragSecs by remember(clip.id) { mutableStateOf(0f) }
+            var edgeScrollSpeedPx by remember(clip.id) { mutableStateOf(0f) }
+            var clipCoordinates by remember(clip.id) { mutableStateOf<LayoutCoordinates?>(null) }
+            var lastMilestoneSecond by remember(clip.id) { mutableStateOf(-1f) }
+            var accumulatedDragY by remember(clip.id) { mutableStateOf(0f) }
+            var dragAxisLocked by remember(clip.id) { mutableStateOf(0) }
+            var gestureInitialDx by remember(clip.id) { mutableStateOf(0f) }
+            var gestureInitialDy by remember(clip.id) { mutableStateOf(0f) }
+
+            LaunchedEffect(clip.startSecs) {
+                if (!isDragging) {
+                    dragCurrentStartSecs = clip.startSecs.coerceAtLeast(0f)
+                    initialClipStartSecs = clip.startSecs.coerceAtLeast(0f)
+                    accumulatedDragSecs = 0f
+                    accumulatedDragY = 0f
+                    dragAxisLocked = 0
+                    gestureInitialDx = 0f
+                    gestureInitialDy = 0f
+                    lastMilestoneSecond = -1f
+                }
+            }
+
+            val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+            val edgeThresholdPx = with(density) { 72.dp.toPx() }
+
+            LaunchedEffect(isDragging, edgeScrollSpeedPx) {
+                if (!isDragging || edgeScrollSpeedPx == 0f) return@LaunchedEffect
+                while (isDragging && edgeScrollSpeedPx != 0f) {
+                    val delta = edgeScrollSpeedPx
+                    onAutoScrollTimeline?.invoke(delta)
+                    if (currentTickWidthPx > 0f) {
+                        val deltaSecs = delta / currentTickWidthPx
+                        accumulatedDragSecs += deltaSecs
+                        val targetStart = (initialClipStartSecs + accumulatedDragSecs).coerceAtLeast(0f)
+                        dragCurrentStartSecs = targetStart
+                        if (state != null) {
+                            state.draggedClipCurrentStartSecs = targetStart
+                        }
+                        currentOnTrackDrag?.invoke("adjustment", targetStart)
+                    }
+                    delay(16L)
+                }
+            }
+
+            var trimStartInitialPos by remember { mutableStateOf(0f) }
+            var trimStartInitialDur by remember { mutableStateOf(0f) }
+            var trimStartAccumX by remember { mutableStateOf(0f) }
+            var trimEndInitialDur by remember { mutableStateOf(0f) }
+            var trimEndAccumX by remember { mutableStateOf(0f) }
+
+            val effectiveClipStartSecs = (if (isDragging) dragCurrentStartSecs else clip.startSecs).coerceAtLeast(0f)
+            val clipOffset = (effectiveClipStartSecs * (tickWidthPx / density.density)).dp
+
+            DisposableEffect(clip.id) {
+                onDispose {
+                    isDragging = false
+                    if (state != null && state.activeDraggingClipId == clip.id) {
+                        state.activeDraggingClipId = null
+                        state.activeDraggingTrackType = null
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .offset(x = startPadding + clipOffset)
+                    .zIndex(if (isDragging) 500f else if (isSelected) 10f else 1f)
+                    .width(clipWidth)
+                    .padding(horizontal = 1.dp)
+                    .height(trackHeight)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (isSelected) (if (isDark) Color(0xFF3B1D5E) else Color(0xFFF3E8FF))
+                        else (if (isDark) Color(0xFF231138) else Color(0xFFEDE9FE))
+                    )
+                    .border(
+                        width = if (isDragging || isSelected) with(density) { 2.5f.toDp() } else 1.dp,
+                        color = if (isDragging || isSelected) themeState.activeGlowColor else accentPurple.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(6.dp)
+                    )
+                    .onGloballyPositioned { clipCoordinates = it }
+                    .pointerInput(clip.id, tickWidthPx, clip.lockState) {
+                        if (clip.lockState != ClipLockState.UNLOCKED) {
+                            detectTapGestures(onTap = { currentOnSelectClip(currentClip) })
+                            return@pointerInput
+                        }
+
+                        val startDrag = {
+                            isDragging = true
+                            initialClipStartSecs = currentClip.startSecs.coerceAtLeast(0f)
+                            accumulatedDragSecs = 0f
+                            accumulatedDragY = 0f
+                            dragAxisLocked = 0
+                            gestureInitialDx = 0f
+                            gestureInitialDy = 0f
+                            lastMilestoneSecond = -1f
+                            dragCurrentStartSecs = currentClip.startSecs.coerceAtLeast(0f)
+                            edgeScrollSpeedPx = 0f
+                            currentOnSelectClip(currentClip)
+                            if (state != null) {
+                                state.activeDraggingClipId = currentClip.id
+                                state.activeDraggingTrackType = "adjustment"
+                                state.draggedClipCurrentStartSecs = currentClip.startSecs.coerceAtLeast(0f)
+                            }
+                            currentOnTrackDragStart?.invoke("adjustment")
+                        }
+
+                        val processDrag: (PointerInputChange, Offset) -> Unit = { change, dragAmount ->
+                            if (dragAxisLocked == 0) {
+                                gestureInitialDx += dragAmount.x
+                                gestureInitialDy += dragAmount.y
+                                val dist = kotlin.math.hypot(gestureInitialDx, gestureInitialDy)
+                                val lockThreshPx = with(density) { 6.dp.toPx() }
+                                if (dist >= lockThreshPx) {
+                                    dragAxisLocked = if (kotlin.math.abs(gestureInitialDx) >= kotlin.math.abs(gestureInitialDy)) 1 else 2
+                                }
+                            }
+
+                            if (dragAxisLocked == 1) {
+                                accumulatedDragY = 0f
+                                val windowX = clipCoordinates?.localToWindow(change.position)?.x
+                                if (windowX != null) {
+                                    edgeScrollSpeedPx = when {
+                                        windowX > screenWidthPx - edgeThresholdPx -> {
+                                            val intensity = ((windowX - (screenWidthPx - edgeThresholdPx)) / edgeThresholdPx).coerceIn(0.15f, 1.0f)
+                                            intensity * with(density) { 14.dp.toPx() }
+                                        }
+                                        windowX < edgeThresholdPx -> {
+                                            val intensity = ((edgeThresholdPx - windowX) / edgeThresholdPx).coerceIn(0.15f, 1.0f)
+                                            -intensity * with(density) { 14.dp.toPx() }
+                                        }
+                                        else -> 0f
+                                    }
+                                }
+                                val deltaSecs = if (currentTickWidthPx > 0f) dragAmount.x / currentTickWidthPx else 0f
+                                accumulatedDragSecs += deltaSecs
+                                val targetStart = (initialClipStartSecs + accumulatedDragSecs).coerceAtLeast(0f)
+                                dragCurrentStartSecs = targetStart
+                                if (state != null) {
+                                    state.draggedClipCurrentStartSecs = targetStart
+                                }
+                                currentOnTrackDrag?.invoke("adjustment", targetStart)
+                            } else if (dragAxisLocked == 2) {
+                                edgeScrollSpeedPx = 0f
+                                accumulatedDragY += dragAmount.y
+                                val swapThresholdPx = with(density) { 20.dp.toPx() }
+                                if (accumulatedDragY > swapThresholdPx) {
+                                    if (state?.swapTrackDown("adjustment", currentClip.id) == true) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        accumulatedDragY = 0f
+                                    }
+                                } else if (accumulatedDragY < -swapThresholdPx) {
+                                    if (state?.swapTrackUp("adjustment", currentClip.id) == true) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        accumulatedDragY = 0f
+                                    }
+                                }
+                            }
+                        }
+
+                        val finishDrag = {
+                            if (kotlin.math.abs(dragCurrentStartSecs - initialClipStartSecs) > 0.02f) {
+                                state?.saveHistorySnapshot("Move Adjustment Layer")
+                            }
+                            edgeScrollSpeedPx = 0f
+                            accumulatedDragY = 0f
+                            dragAxisLocked = 0
+                            gestureInitialDx = 0f
+                            gestureInitialDy = 0f
+                            lastMilestoneSecond = -1f
+                            val finalStart = dragCurrentStartSecs.coerceAtLeast(0f)
+                            if (state != null) {
+                                state.draggedClipCurrentStartSecs = finalStart
+                                state.activeDraggingClipId = null
+                                state.activeDraggingTrackType = null
+                            }
+                            currentOnMoveClip(currentClip.id, finalStart)
+                            currentOnTrackDragEnd?.invoke("adjustment")
+                            isDragging = false
+                            accumulatedDragSecs = 0f
+                            dragCurrentStartSecs = finalStart
+                        }
+
+                        val cancelDrag = {
+                            edgeScrollSpeedPx = 0f
+                            accumulatedDragY = 0f
+                            dragAxisLocked = 0
+                            gestureInitialDx = 0f
+                            gestureInitialDy = 0f
+                            lastMilestoneSecond = -1f
+                            if (state != null) {
+                                state.activeDraggingClipId = null
+                                state.activeDraggingTrackType = null
+                            }
+                            currentOnTrackDragEnd?.invoke("adjustment")
+                            isDragging = false
+                            accumulatedDragSecs = 0f
+                        }
+
+                        detectUnifiedClipGesture(
+                            onTap = { currentOnSelectClip(currentClip) },
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                startDrag()
+                            },
+                            onDrag = processDrag,
+                            onDragEnd = finishDrag,
+                            onDragCancel = cancelDrag
+                        )
+                    }
+                    .testTag("adjustment_clip_${clip.id}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = accentPurple,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    if (clips.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.Black.copy(alpha = 0.35f))
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "ADJ${index + 1}",
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.Black,
+                                color = accentPurple
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (clip.colorAdjust.isNeutral()) clip.name else "${clip.name} • Graded",
+                        color = if (isSelected) themeState.activeGlowColor else (if (isDark) Color(0xFFF3E8FF) else Color(0xFF4C1D95)),
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (isSelected && !isDragging && clip.lockState == ClipLockState.UNLOCKED) {
+                Box(
+                    modifier = Modifier
+                        .offset(x = startPadding + clipOffset - 16.dp)
+                        .zIndex(25f)
+                        .width(16.dp)
+                        .height(trackHeight)
+                        .background(accentPurple, RoundedCornerShape(topStart = 5.dp, bottomStart = 5.dp))
+                        .pointerInput(clip.id, tickWidthPx) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    trimStartInitialPos = currentClip.startSecs
+                                    trimStartInitialDur = currentClip.durationSecs
+                                    trimStartAccumX = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    trimStartAccumX += dragAmount.x
+                                    val deltaSecs = trimStartAccumX / currentTickWidthPx
+                                    val newStart = (trimStartInitialPos + deltaSecs).coerceAtLeast(0f)
+                                    val effectiveShift = newStart - trimStartInitialPos
+                                    val newDuration = (trimStartInitialDur - effectiveShift).coerceAtLeast(0.3f)
+                                    currentOnTrimClip(currentClip.id, newStart, newDuration)
+                                }
+                            )
+                        }
+                        .testTag("adjustment_trim_start_${clip.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ChevronLeft,
+                        contentDescription = "Trim Adjustment Start",
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .offset(x = startPadding + clipOffset + clipWidth)
+                        .zIndex(25f)
+                        .width(16.dp)
+                        .height(trackHeight)
+                        .background(accentPurple, RoundedCornerShape(topEnd = 5.dp, bottomEnd = 5.dp))
+                        .pointerInput(clip.id, tickWidthPx) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    trimEndInitialDur = currentClip.durationSecs
+                                    trimEndAccumX = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    trimEndAccumX += dragAmount.x
+                                    val deltaSecs = trimEndAccumX / currentTickWidthPx
+                                    val newDuration = (trimEndInitialDur + deltaSecs).coerceAtLeast(0.3f)
+                                    currentOnTrimClip(currentClip.id, currentClip.startSecs, newDuration)
+                                }
+                            )
+                        }
+                        .testTag("adjustment_trim_end_${clip.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Trim Adjustment End",
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
                 }
             }
         }
