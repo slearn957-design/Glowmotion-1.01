@@ -1,4 +1,4 @@
-name: Astra media regression
+name: Astra camera and motion regression
 on:
   push:
     branches: [glowmotion-astra-1.0]
@@ -27,7 +27,7 @@ jobs:
           name: Glowmotion-Astra
           path: out
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.package_run || '51926688334' }}
+          run-id: ${{ inputs.package_run || '51952114796' }}
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools emulator build-tools;36.0.0'
@@ -44,8 +44,8 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: |
-            bash astra/device-checks.sh || echo "See the device log for diagnostics."
-            python3 astra/media-smoke.py
+            bash astra/device-checks.sh
+            python3 astra/camera-smoke.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

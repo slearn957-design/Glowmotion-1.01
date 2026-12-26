@@ -9,7 +9,7 @@ public class DeviceChecks {
         throw new NoSuchMethodException(name);
     }
     static void close(float actual,float expected) {
-        if(Math.abs(actual-expected)>.1f)throw new AssertionError(actual+" differs from "+expected);
+        if(!Float.isFinite(actual)||Math.abs(actual-expected)>.1f)throw new AssertionError(actual+" differs from "+expected);
     }
     static Object clip(boolean enabled)throws Exception{
         Constructor<?> ctor=Arrays.stream(Class.forName("com.example.ui.screens.TimelineClip").getConstructors())
@@ -32,7 +32,11 @@ public class DeviceChecks {
         for(boolean previous:new boolean[]{false,true}){
             Object before=clip(previous);call(before,"setAiCutoutFeather",4f);
             Object now=clip(true);call(now,"setAiCutoutFeather",12f);
-            Field f=s.getClass().getDeclaredField("astraBefore");f.setAccessible(true);f.set(s,before);
+            call(s,"setMainClips",Collections.singletonList(before));
+            Object snapshot=call(s,"captureCurrentState","before");
+            Object old=Class.forName("com.example.astra.Studio").getMethod("beforeCutout",Object.class,Object.class,String.class).invoke(null,now,snapshot,"Cutout");
+            close((float)call(old,"getAiCutoutFeather"),4f);
+            Field f=s.getClass().getDeclaredField("astraBefore");f.setAccessible(true);f.set(s,old);
             call(s,"setMainClips",Collections.singletonList(now));
             call(s,"setCutoutBaking",true);call(s,"setActiveCutoutBakeClipId","clip1");
             call(s,"setAiCutoutEnabled",true);call(s,"cancelCutoutBake",true,false);
@@ -47,6 +51,22 @@ public class DeviceChecks {
         float[] xy=(float[])Class.forName("com.example.astra.Studio").getMethod("aim",Object.class,float.class,float.class).invoke(null,s,500f,800f);
         close(xy[0],150);close(xy[1],-200);
         System.out.println("Aim mapping passed");
+        Class<?> result=Class.forName("com.example.utils.MediaPipeMotionTracker$TrackingResult");
+        Constructor<?> create=result.getConstructor(int.class,float.class,long.class,float.class,float.class,float.class,boolean.class,boolean.class,boolean.class,String.class);
+        Object first=create.newInstance(0,0f,0L,.1f,.25f,.99f,true,false,false,"first");
+        Object last=create.newInstance(30,1f,1000L,.9f,.75f,.99f,true,false,false,"last");
+        call(s,"setLastTrackingResults",Arrays.asList(first,last));call(s,"setTrackingLocked",true);
+        Method aim=Class.forName("com.example.astra.Studio").getMethod("aim",Object.class,float.class,float.class);
+        for(float t:new float[]{0,.25f,.5f,.75f,1}){
+            call(s,"setCurrentTimeSecs",t);
+            float[] aimPos=(float[])aim.invoke(null,s,500f,800f);
+            close(aimPos[0],400*t-200);close(aimPos[1],400*t-200);
+        }
+        call(s,"setTrackingProcessing",true);
+        float[] active=(float[])aim.invoke(null,s,500f,800f);
+        close(active[0],150); close(active[1],-200);
+        call(s,"setTrackingProcessing",false);call(s,"setTrackingLocked",false);
+        System.out.println("Time-varying aim and live tracking priority passed");
         Class<?> rig=Class.forName("com.example.astra.Rig");
         Method load=rig.getDeclaredMethod("load",String.class);load.setAccessible(true);
         call(s,"setProjectId","test");call(s,"setHasNullLayer",true);
