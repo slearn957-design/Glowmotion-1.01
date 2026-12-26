@@ -24,10 +24,10 @@ def add(path,body):
     with path.open('a') as out: out.write('\n'+body.strip()+'\n')
 
 main=app/'MainActivity.smali'
-change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra2')
-change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x23')
-change(app/'BuildConfig.smali','1.0.29','1.0.35')
-change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.35 (35) [Astra 1.1]')
+change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra3')
+change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x24')
+change(app/'BuildConfig.smali','1.0.29','1.0.36')
+change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.36 (36) [Astra 1.2]')
 supercall='invoke-super {p0, p1}, Landroidx/activity/ComponentActivity;->onCreate(Landroid/os/Bundle;)V'
 change(main,supercall,supercall+'\n    invoke-static {p0}, '+preview+'->init(Landroid/content/Context;)V')
 add(main,"""
@@ -256,7 +256,7 @@ for one,two,registers in [('v1','v2','v1, v2, v5, v3, v5'),('v1','v6','v1, v6, v
     change(persistence,'invoke-static {'+registers+'}, Lkotlin/io/FilesKt;->writeText$default(Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;ILjava/lang/Object;)V',
            'invoke-static {'+one+', '+two+'}, '+project+'->writeOrThrow(Ljava/io/File;Ljava/lang/String;)V')
 
-# Astra 1.1. Cancel restores just the target clip's cutout properties, including
+# Astra 1.2. Cancel restores just the target clip's cutout properties, including
 # the prior mask, even when the user changed tracks during a background bake.
 video=ui/'VideoEditorState.smali'
 obj='Ljava/lang/Object;'
@@ -464,18 +464,18 @@ for path,method,scope,reg in [(video,'computeMainTransforms','main','v0'),(video
         assert part.count(call)==1
         owner='Lcom/example/'+('ui/screens/VideoEditorState;' if path==video else 'utils/Media3VideoExporter;')
         if path==video:
-            site=f'invoke-static {{v0}}, {owner}->astra{scope}{prop}({state})F'
-            signature=state
+            site=f'invoke-static/range {{p0 .. p1}}, {owner}->astra{scope}{prop}({state}Ljava/lang/String;)F'
+            signature=state+'Ljava/lang/String;'
             args=f'''invoke-virtual {{p0}}, {state}->getCurrentTimeSecs()F
     move-result v1
-    const-string v2, "{scope}"'''
+    move-object v2, p1'''
         else:
             signature=config+'F'+layer
             site=f'''move-object/from16 v18, {reg}
     move/from16 v19, p3
     '''+('move-object/from16 v20, p1' if scope=='layer' else 'const/16 v20, 0')+f'''
     invoke-static/range {{v18 .. v20}}, {owner}->astra{scope}{prop}({signature})F'''
-            args='move v1, p1\n    '+(f'invoke-virtual {{p2}}, {layer}->getTrackType()Ljava/lang/String;\n    move-result-object v2' if scope=='layer' else 'const-string v2, "main"')
+            args='move v1, p1\n    '+(f'invoke-virtual {{p2}}, {layer}->getClipId()Ljava/lang/String;\n    move-result-object v2' if scope=='layer' else f'invoke-virtual {{p0}}, {config}->getTargetClipId()Ljava/lang/String;\n    move-result-object v2')
         part=part.replace(call,site)
         add(path,f'''
 .method private static astra{scope}{prop}({signature})F
@@ -523,7 +523,7 @@ add(video,f'''
 .end method
 ''')
 for scope in ('main','overlay'):
-    k=f'.method private static astra{scope}PanX({state})F\n    .locals 5'
+    k=f'.method private static astra{scope}PanX({state}Ljava/lang/String;)F\n    .locals 5'
     change(video,k,k+f'\n    invoke-direct {{p0}}, {state}->astraObserve()V')
 
 
