@@ -1,0 +1,24 @@
+name: Publish verified Astra 1.1
+on:
+  push:
+    branches: [glowmotion-astra-1.0]
+    paths: ['.github/workflows/publish-astra11.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Glowmotion-Astra
+          github-token: ${{ github.token }}
+          run-id: 51952114796
+      - name: Confirm tested APK and publish the separate prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo '3cb4b7f90a6322d1be2dcbe064eca6a2f1de1f7fa31c1c262e3d9128fdaac9e1  Glowmotion Astra 1.1.apk' | sha256sum -c
+          gh release create astra-1.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Glowmotion Astra 1.1' --latest=false --prerelease --notes 'ARM64 test build. Separate install from Astra 1.0. Build 35 from 2a6cd522ae070f5d7c541ae8b7a2cb41895476de. Camera and Android 15 verification passed. See astra/README.md.' 'Glowmotion Astra 1.1.apk#Glowmotion Astra 1.1.apk'
