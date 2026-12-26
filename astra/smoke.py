@@ -24,7 +24,7 @@ def inspect(name):
 
 def tap(nodes, label):
     for n in nodes:
-        if re.search(label,n.get("text","") or n.get("content-desc",""),re.I):
+        if any(re.search(label,n.get(key,""),re.I) for key in ("text","content-desc")):
             x,y,x1,y1=map(int,re.findall(r'\d+',n.get('bounds')))
             shell("input","tap",str((x+x1)//2),str((y+y1)//2))
             return

@@ -270,7 +270,13 @@ def splice(path,start,end,body):
 
 change(video,'# instance fields','# instance fields\n.field private astraBefore:'+clip)
 key='.local v1, "prevCutoutEnabled":Z'
-change(video,key,key+f'\n    iput-object v4, v0, {state}->astraBefore:{clip}')
+change(video,key,key+f"""
+    iget-object v2, v0, {state}->toolSessionSnapshot:Lcom/example/ui/screens/EditorHistoryState;
+    iget-object v13, v0, {state}->toolSessionName:Ljava/lang/String;
+    invoke-static {{v4,v2,v13}}, {studio}->beforeCutout({obj}{obj}Ljava/lang/String;){obj}
+    move-result-object v2
+    check-cast v2, {clip}
+    iput-object v2, v0, {state}->astraBefore:{clip}""")
 key=':cond_2\n    if-eqz p2, :cond_3\n\n    .line '
 s=video.read_text()
 idx=s.index('    if-eqz p2, :cond_3',s.index('.method public final cancelCutoutBake(ZZ)V'))
@@ -519,4 +525,19 @@ add(video,f'''
 for scope in ('main','overlay'):
     k=f'.method private static astra{scope}PanX({state})F\n    .locals 5'
     change(video,k,k+f'\n    invoke-direct {{p0}}, {state}->astraObserve()V')
+
+
+# .29 hides its original-source bitmap once TextureView reports its first
+# frame, even while paused. Draw the decoded frame over the surface at rest.
+for branch,marker in [('ce','0x6293136d'),('165','-0x13d9ed2c')]:
+    old=f'if-nez v0, :cond_{branch}\n\n    const v0, {marker}'
+    change(canvas,old,f'''if-eqz v0, :astraFrame_{branch}
+    invoke-virtual/range {{p0 .. p0}}, {state}->isPlaying()Z
+    move-result v0
+    if-nez v0, :cond_{branch}
+    invoke-static {{}}, {preview}->mode()I
+    move-result v0
+    if-nez v0, :cond_{branch}
+    :astraFrame_{branch}
+    const v0, {marker}''')
 

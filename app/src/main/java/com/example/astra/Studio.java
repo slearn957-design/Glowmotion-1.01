@@ -17,7 +17,7 @@ import kotlin.jvm.functions.Function1;
 public final class Studio implements Function1<Context,View> {
     private static WeakReference<Activity> activity=new WeakReference<>(null);
     public static void init(Activity a){activity=new WeakReference<>(a); Rig.init(a);}
-    private static final Map<Object,Boolean> gif=new IdentityHashMap<>();
+    private static final Map<Object,Boolean> gif=Collections.synchronizedMap(new WeakHashMap<>());
     private final Object[] fields;
     private final Object editor;
     public Studio(Object q,Object fps,Object rate,Object type,Object custom,Object dialog){
@@ -27,6 +27,17 @@ public final class Studio implements Function1<Context,View> {
     static Object get(Object o,String name){
         try{return o.getClass().getMethod(name).invoke(o);}
         catch(ReflectiveOperationException e){throw new IllegalStateException(name,e);}
+    }
+    // Drawer adjustments can edit the clip before Bake. Restore the pre-drawer
+    // version if it belongs to this media, while preserving unrelated edits.
+    public static Object beforeCutout(Object clip,Object snapshot,String tool){
+        if(snapshot==null||!"Cutout".equalsIgnoreCase(tool))return clip;
+        String source="overlay".equals(get(clip,"getTrackType"))?"getOverlayClips":"getMainClips";
+        for(Object candidate:(List<?>)get(snapshot,source)){
+            if(Objects.equals(get(clip,"getId"),get(candidate,"getId"))
+                &&Objects.equals(get(clip,"getMediaIdentity"),get(candidate,"getMediaIdentity")))return candidate;
+        }
+        return clip;
     }
     static float num(Object o,String name){return ((Number)get(o,"get"+name)).floatValue();}
     static float[] point(Object result){
@@ -146,7 +157,7 @@ public final class Studio implements Function1<Context,View> {
                     v.postDelayed(this,800);
                 }
             },800);}
-            public void onViewDetachedFromWindow(View v){gif.remove(fields[3]);}
+            public void onViewDetachedFromWindow(View v){}
         });
         return rows;
     }

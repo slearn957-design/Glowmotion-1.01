@@ -1,6 +1,14 @@
-# Glowmotion Astra 1.0
+# Glowmotion Astra 1.1
 
 The first ARM64 release, `gm-1.0.29-arm64.apk`, is the baseline. Its Git tag points to a Kotlin project reporting 1.0.17. That project omits the shipped proxy and playback helpers, filter thumbnails and export checkpoints. Astra retains the 1.0.29 editor and its buttons. It adds Android code from `app/src/main/java/com/example/astra` to a checked build of that release. The build applies matched edits to five application DEX files and preserves the other libraries and original inference models. It fails if the input digest or a required integration site changes.
+
+## Changes in 1.1
+
+- Detail uses the source video first and the decoded source frame while paused. The original decoder error fallback remains. Resolution cannot recover detail missing from the recording.
+- Cancel restores the active cutout job’s previous clip-specific mask state. For an older edit saved with an unwanted effect, select the clip and use Remove Cutout in the original installation.
+- Drag the motion aim anywhere in the viewport. Its on-screen position follows the transformed target and current tracking samples. The tracking engine and media keyframe generation are unchanged.
+- Export uses four dropdowns. Choose MP4, current-frame PNG, GIF or WebM Alpha. GIF first renders an MP4 then opens the Android GIF save picker at 12 fps with the longer side limited to 540 pixels.
+- Open Null Camera, then XYZ & jump. Set a key at the playhead and Apply. Move the playhead and add a second pose. Jump holds the previous pose until that key. Null parents Camera. Main and PIP support separate planes. Front, Side and Top are editable schematic guides. This is a perspective plane editor with one camera and a shared PIP plane. Camera keys live in per-project preferences on this installation, outside timeline undo and project transfer.
 
 ## On the phone
 
@@ -15,4 +23,4 @@ The bottom toolbar retains the existing action order and labels with larger icon
 
 Run `bash astra/build.sh` from the repository with JDK 21, Android platform 36 and build tools 36.0.0, Python 3, curl, OpenSSL and unzip. Downloads are pinned by digest. The script runs policy and storage checks, builds and signs the APK, verifies its signature, ZIP data, alignment, DEX integrity, original classes, control identifiers and media assets. The workflow also runs an Android 15 emulator smoke test. The historical Gradle module alone does not reproduce the Astra edition.
 
-The standalone development build uses application ID `com.aistudio.glowmation.astra1`, version code 34, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.
+The standalone development build uses application ID `com.aistudio.glowmation.astra2`, version code 35, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.
