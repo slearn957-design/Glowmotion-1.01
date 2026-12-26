@@ -1,0 +1,52 @@
+name: Glowmotion Astra
+on:
+  push:
+    branches: [glowmotion-astra-1.0]
+    paths: ['astra/RELEASE']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/glowmotion-astra-1.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build and check the ARM64 APK
+        run: |
+          set -eu
+          sdkmanager 'build-tools;36.0.0' 'platforms;android-36'
+          bash astra/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glowmotion-Astra
+          path: out/Glowmotion Astra 1.0.apk
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Glowmotion-Astra
+      - name: Publish a separate build without replacing the original release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release create astra-1.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Glowmotion Astra 1.0' --latest=false \
+            --notes 'ARM64 edition of Glowmotion based on gm-1.0.29. Installs alongside the original editor with separate project storage. See astra/README.md on the release tag for the change list and verification scope.' \
+            'Glowmotion Astra 1.0.apk#Glowmotion Astra 1.0.apk'
