@@ -1,0 +1,52 @@
+name: Astra media regression
+on:
+  push:
+    branches: [glowmotion-astra-1.0]
+    paths: ['astra/media-smoke.py']
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Signed Astra build run ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  test_media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Glowmotion-Astra
+          path: out
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.package_run || '51923670640' }}
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools emulator'
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: python3 astra/media-smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Media-preview
+          path: smoke/
+          if-no-files-found: ignore
