@@ -98,18 +98,23 @@ public final class AstraTools implements Function1<Context, View> {
     }
     private static File output(Context c) { return new File(c.getCacheDir(),"astra-loop.gif"); }
     private static boolean alive(Activity a){return !a.isFinishing() && !a.isDestroyed();}
-    private static void render(Activity a,Uri video) {
+    static void render(Activity a,Uri video,boolean full) {
         if(!BUSY.compareAndSet(false,true)) return;
         int seconds=a.getSharedPreferences("astra",0).getInt("gif_seconds",5);
         AlertDialog progress=new AlertDialog.Builder(a).setTitle("Making GIF")
-            .setMessage("Rendering up to "+seconds+" seconds at 12 fps…").setCancelable(false).show();
+            .setMessage(full?"Converting the edit at 12 fps…":"Rendering up to "+seconds+" seconds at 12 fps…").setCancelable(false).show();
         new Thread(()->{
             File out=output(a);
             boolean success=false;
             try {
-                String path=FFmpegKitConfig.getSafParameterForRead(a,video);
+                String path="file".equals(video.getScheme())?video.getPath():FFmpegKitConfig.getSafParameterForRead(a,video);
                 String filter="fps=12,scale=540:540:force_original_aspect_ratio=decrease:flags=lanczos,split[a][b];[a]palettegen=max_colors=192[p];[b][p]paletteuse=dither=bayer";
                 String[] args={"-y","-v","error","-t",Integer.toString(seconds),"-i",path,"-an","-filter_complex_threads","1","-filter_complex",filter,"-loop","0",out.getPath()};
+                if(full) {
+                    // Per-frame palettes bound memory on long compositions.
+                    String local=filter.replace("max_colors=192","max_colors=192:stats_mode=single").replace("paletteuse=dither","paletteuse=new=1:dither");
+                    args=new String[]{"-y","-v","error","-i",path,"-an","-filter_complex_threads","1","-filter_complex",local,"-loop","0",out.getPath()};
+                }
                 success=ReturnCode.isSuccess(FFmpegKit.executeWithArguments(args).getReturnCode()) && out.length()>12;
             } catch(RuntimeException | LinkageError failure) {
                 android.util.Log.w("Glowmotion","GIF conversion failed",failure);
@@ -134,7 +139,7 @@ public final class AstraTools implements Function1<Context, View> {
         if(request!=PICK && request!=SAVE) return false;
         Uri uri=(data==null||result!=Activity.RESULT_OK)?null:data.getData();
         if(uri==null) {if(request==SAVE) output(a).delete();return true;}
-        if(request==PICK) {render(a,uri);return true;}
+        if(request==PICK) {render(a,uri,false);return true;}
         if(!BUSY.compareAndSet(false,true)) return true;
         new Thread(()->{
             boolean saved=false;

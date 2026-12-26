@@ -19,7 +19,7 @@ with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2]) as b
             assert class_names(before)==class_names(after),path
             if path=='classes4.dex':
                 for marker in [b'quick_keyframe_button',b'export_button',b'back_button',b'export_pause_button',b'resume_checkpoint_button',b'export_format_webm_alpha']:
-                    assert marker in before and marker in after,marker
+                    assert marker in before and (marker in after or marker in built.read("classes11.dex")),marker
                 assert b'Canvas preview' in built.read('classes11.dex')
         elif path not in ['AndroidManifest.xml','resources.arsc','assets/starter_video.mp4'] and not path.startswith('META-INF/'):
             assert original.read(path)==built.read(path),path

@@ -2,7 +2,7 @@ name: Astra media regression
 on:
   push:
     branches: [glowmotion-astra-1.0]
-    paths: ['astra/media-smoke.py']
+    paths: ['astra/RUN_MEDIA']
   workflow_dispatch:
     inputs:
       package_run:
@@ -27,7 +27,7 @@ jobs:
           name: Glowmotion-Astra
           path: out
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.package_run || '51923670640' }}
+          run-id: ${{ inputs.package_run || '00000000000' }}
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools emulator'

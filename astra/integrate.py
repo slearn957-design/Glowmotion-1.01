@@ -24,10 +24,10 @@ def add(path,body):
     with path.open('a') as out: out.write('\n'+body.strip()+'\n')
 
 main=app/'MainActivity.smali'
-change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra1')
-change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x22')
-change(app/'BuildConfig.smali','1.0.29','1.0.34')
-change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.34 (34) [Astra 1.0]')
+change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra2')
+change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x23')
+change(app/'BuildConfig.smali','1.0.29','1.0.35')
+change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.35 (35) [Astra 1.1]')
 supercall='invoke-super {p0, p1}, Landroidx/activity/ComponentActivity;->onCreate(Landroid/os/Bundle;)V'
 change(main,supercall,supercall+'\n    invoke-static {p0}, '+preview+'->init(Landroid/content/Context;)V')
 add(main,"""
@@ -255,3 +255,268 @@ change(home,'const/16 v0, 0x13\n','const/16 v0, 0x9\n',2)
 for one,two,registers in [('v1','v2','v1, v2, v5, v3, v5'),('v1','v6','v1, v6, v5, v7, v5'),('v0','v1','v0, v1, v3, v2, v3')]:
     change(persistence,'invoke-static {'+registers+'}, Lkotlin/io/FilesKt;->writeText$default(Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;ILjava/lang/Object;)V',
            'invoke-static {'+one+', '+two+'}, '+project+'->writeOrThrow(Ljava/io/File;Ljava/lang/String;)V')
+
+# Astra 1.1. Cancel restores just the target clip's cutout properties, including
+# the prior mask, even when the user changed tracks during a background bake.
+video=ui/'VideoEditorState.smali'
+obj='Ljava/lang/Object;'
+studio='Lcom/example/astra/Studio;'
+def splice(path,start,end,body):
+    s=path.read_text()
+    assert s.count(start)==1,(path,start,s.count(start))
+    i=s.index(start)
+    j=s.index(end,i+len(start))
+    path.write_text(s[:i]+body+s[j:])
+
+change(video,'# instance fields','# instance fields\n.field private astraBefore:'+clip)
+key='.local v1, "prevCutoutEnabled":Z'
+change(video,key,key+f'\n    iput-object v4, v0, {state}->astraBefore:{clip}')
+key=':cond_2\n    if-eqz p2, :cond_3\n\n    .line '
+s=video.read_text()
+idx=s.index('    if-eqz p2, :cond_3',s.index('.method public final cancelCutoutBake(ZZ)V'))
+video.write_text(s[:idx]+f'''    if-eqz v0, :astraDone
+    iget-object v2, p0, {state}->astraBefore:{clip}
+    if-eqz v2, :astraDone
+    invoke-virtual {{v2}}, {clip}->getId()Ljava/lang/String;
+    move-result-object v3
+    invoke-virtual {{v0, v3}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v3
+    if-eqz v3, :astraDone
+    invoke-virtual {{v2}}, {clip}->getAiCutoutEnabled()Z
+    move-result v3
+    invoke-direct {{p0, v0, v3}}, {state}->restoreClipCutoutEnabledFlag(Ljava/lang/String;Z)V
+    invoke-virtual {{p0}}, {state}->getCutoutBakeVersion()I
+    move-result v3
+    add-int/lit8 v3, v3, 0x1
+    invoke-virtual {{p0, v3}}, {state}->setCutoutBakeVersion(I)V
+    const/4 v3, 0
+    iput-object v3, p0, {state}->astraBefore:{clip}
+    invoke-virtual {{p0,v3}}, {state}->setCutoutPreviewMaskBitmap(Landroid/graphics/Bitmap;)V
+    :astraDone
+''' + s[idx:])
+for source,target in [('v11','v11'),('v10','v10')]:
+    key='    move-result-object '+source+'\n\n    '+('move-object v10, v11\n\n    .line 9630' if source=='v11' else 'goto :goto_2\n\n    :cond_2\n    move-object/from16 v10, v90')
+    change(video,key,key.replace('\n\n','\n    invoke-direct {v0, '+target+'}, '+state+'->astraRestore('+clip+')V\n\n',1))
+key='.line 2126\n    move/from16 v2, p2'
+change(video,key,key+f'\n    const/4 v3, 0\n    invoke-direct {{v0,v3}}, {state}->astraRestore({clip})V')
+def restore(target):
+    code=''
+    for prop,typ in [('Feather','F'),('ObjectAdjust','F'),('AnchorX','F'),('AnchorY','F'),('ActionMode','Ljava/lang/String;'),('TargetMode','Ljava/lang/String;'),('Engine','Ljava/lang/String;'),('CustomPoints','Ljava/util/List;')]:
+        code+=f'''
+    invoke-virtual {{v0}}, {clip}->getAiCutout{prop}(){typ}
+    move-result{'-object' if typ!='F' else ''} v1
+    invoke-virtual {{{'p0' if target==state else 'p1'},v1}}, {target}->setAiCutout{prop}({typ})V'''
+    return code
+add(video,f"""
+.method private final astraRestore({clip})V
+    .locals 3
+    iget-object v0, p0, {state}->astraBefore:{clip}
+    if-eqz v0, :done
+    if-eqz p1, :selected
+    invoke-virtual {{p1}}, {clip}->getId()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {{v0}}, {clip}->getId()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {{v1,v2}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v1
+    if-eqz v1, :done
+    {restore(clip)}
+    return-void
+    :selected
+    {restore(state)}
+    :done
+    return-void
+.end method
+""")
+
+# Detail uses the original stream first. Preserve forced recovery on codec errors.
+proxy=ui/'EditorScreenKt$EditorScreen$schedulePreviewProxyIfNeeded$1.smali'
+key='move-result v3\n\n    if-eqz v3, :cond_2\n\n    move v3, v2'
+change(proxy,key,key.replace('    move v3, v2',f'''    invoke-static {{}}, {preview}->mode()I
+    move-result v3
+    if-eqz v3, :cond_2
+    move v3, v2'''))
+screen=ui/'EditorScreenKt.smali'
+key='invoke-virtual {v5, v6, v7}, Landroidx/media3/exoplayer/trackselection/DefaultTrackSelector$Parameters$Builder;->setMaxVideoSize'
+if key not in screen.read_text():
+    key=next(line.strip() for line in screen.read_text().splitlines() if '->setMaxVideoSize(II)' in line)
+change(screen,key,f'''invoke-static {{}}, {preview}->mode()I
+    move-result v7
+    if-nez v7, :astraCapped
+    const v6, 0x7fffffff
+    :astraCapped
+    move v7, v6
+    {key}''')
+
+# Drag in the measured viewport, then use the existing inverse layer transform.
+gesture,=[x for x in ui.glob('EditorCanvasViewKt$*.smali') if '->setTrackTargetX' in x.read_text()]
+change(gesture,'add-float v4, v4, v22\n\n    move/from16 v22, v5','move v4, v14\n    move v1, v10\n\n    move/from16 v22, v5')
+change(gesture,'add-float/2addr v4, v5\n\n    neg-float v5, v2','move v4, v0\n    move v2, v13\n\n    neg-float v5, v2')
+live=ui/'VideoEditorState$triggerMotionTracking$1$3$1.smali'
+key='invoke-virtual {v4, v3}, '+state+'->setTrackingLossDetected(Z)V'
+liveclass='Lcom/example/ui/screens/'+live.stem+';'
+change(live,key,key+f'''
+    iget v3, v0, {liveclass}->$targetX:F
+    invoke-virtual {{v4, v3}}, {state}->setMotionTrackAnchorX(F)V
+    iget v3, v0, {liveclass}->$targetY:F
+    invoke-virtual {{v4, v3}}, {state}->setMotionTrackAnchorY(F)V''')
+canvas=ui/'EditorCanvasViewKt.smali'
+key=':goto_5b\n    nop\n\n    .line 3953'
+change(canvas,key,f''':goto_5b
+    move/from16 v4, v85
+    move/from16 v5, v27
+    invoke-static {{v1,v4,v5}}, {studio}->aim({obj}FF)[F
+    move-result-object v4
+    const/4 v5, 0
+    aget v2, v4, v5
+    const/4 v5, 1
+    aget v3, v4, v5
+
+    .line 3953''')
+
+
+# Render a compact native view bound to the original Compose state delegates.
+export=ui/'ExportStudioViewKt.smali'
+composer='Landroidx/compose/runtime/Composer;'
+holder='Lcom/example/ui/screens/EditorStateHolder;'
+def view_body():
+    return '''
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x6
+    invoke-static/range {v0 .. v5}, Landroidx/compose/ui/viewinterop/AndroidView_androidKt;->AndroidView(Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;II)V
+    return-void
+.end method'''
+add(export,f'''
+.method private static astraMenu({obj*6}{composer})V
+    .locals 8
+    new-instance v0, {studio}
+    move-object v1, p0
+    move-object v2, p1
+    move-object v3, p2
+    move-object v4, p3
+    move-object v5, p4
+    move-object v6, p5
+    invoke-direct/range {{v0 .. v6}}, {studio}-><init>({obj*6})V
+    move-object v3, p6
+    {view_body()}''')
+# The remaining buttons (including pause and resume) keep their existing delegates.
+splice(export,'    .line 726\n    move-object/from16 v118, v41','    .line 932\n    .end local v9',f'''
+    move-object/from16 v118, v41
+    move-object/from16 v41, p67
+    move-object/from16 v42, p72
+    move-object/from16 v43, p73
+    move-object/from16 v44, p65
+    move-object/from16 v45, p74
+    move-object/from16 v46, p75
+    move-object/from16 v47, p89
+    invoke-static/range {{v41 .. v47}}, Lcom/example/ui/screens/ExportStudioViewKt;->astraMenu({obj*6}{composer})V
+    const-string v2, "CC(remember):ExportStudioView.kt#9igjgp"
+    move-object/from16 v3, p89
+    move-object/from16 v5, p65
+    move-object/from16 v40, v113
+    const/16 v68, 0x0
+    move-object/from16 v71, v13
+''')
+runexport=ui/'ExportStudioViewKt$ExportStudioView$startOrResumeExport$1.smali'
+key=':cond_5\n    iget-object v3, v1, Lcom/example/ui/screens/'+runexport.stem+';->$exportedResult$delegate:'
+change(runexport,key,f''':cond_5
+    iget-object v3, v1, Lcom/example/ui/screens/{runexport.stem};->$exportFormatType$delegate:Landroidx/compose/runtime/MutableState;
+    invoke-static {{v3,v2}}, {studio}->afterExport({obj}{obj})V
+    '''+key.split('\n    ')[1])
+
+# Use camera tracks only at projection time. Editing a camera never rewrites media keys.
+settings=ui/'EditorToolSettingsViewsKt.smali'
+key='    .line 5809\n    move-object/from16 v13, v34'
+change(settings,key,key+f'''
+    move-object/from16 v14, p0
+    invoke-static {{v14, v13}}, Lcom/example/ui/screens/EditorToolSettingsViewsKt;->astraRig({holder}{composer})V''')
+add(settings,f'''
+.method private static astraRig({holder}{composer})V
+    .locals 6
+    invoke-static {{p0}}, {holder}->access$getBacking$p({holder}){state}
+    move-result-object v1
+    new-instance v0, {studio}
+    invoke-direct {{v0,v1}}, {studio}-><init>({obj})V
+    move-object v3, p1
+    {view_body()}''')
+change(settings,'Controls global coordinate space for all linked layers simultaneously.','Edit camera depth, jumps and the parent Null at the playhead.')
+change(settings,'Master 3D Camera / Null Layer','Camera & Null')
+config='Lcom/example/utils/Media3VideoExporter$ExportConfig;'
+layer='Lcom/example/utils/Media3VideoExporter$LayerExportSpec;'
+engine=utils/'Media3VideoExporter.smali'
+rig='Lcom/example/astra/Rig;'
+for path,method,scope,reg in [(video,'computeMainTransforms','main','v0'),(video,'computeOverlayTransforms','overlay','v0'),(engine,'evaluateLayerTransformAtTime','layer','v2'),(engine,'evaluateTransformAtTime','single','v1')]:
+    txt=path.read_text()
+    a=txt.index('.method public final '+method+'(')
+    b=txt.index('.end method',a)
+    part=txt[a:b]
+    for idx,prop in enumerate(['PanX','PanY','Zoom','Rotation']):
+        cls=state if path==video else config
+        call=f'invoke-virtual {{{reg}}}, {cls}->getNullCamera{prop}()F'
+        assert part.count(call)==1
+        owner='Lcom/example/'+('ui/screens/VideoEditorState;' if path==video else 'utils/Media3VideoExporter;')
+        if path==video:
+            site=f'invoke-static {{v0}}, {owner}->astra{scope}{prop}({state})F'
+            signature=state
+            args=f'''invoke-virtual {{p0}}, {state}->getCurrentTimeSecs()F
+    move-result v1
+    const-string v2, "{scope}"'''
+        else:
+            signature=config+'F'+layer
+            site=f'''move-object/from16 v18, {reg}
+    move/from16 v19, p3
+    '''+('move-object/from16 v20, p1' if scope=='layer' else 'const/16 v20, 0')+f'''
+    invoke-static/range {{v18 .. v20}}, {owner}->astra{scope}{prop}({signature})F'''
+            args='move v1, p1\n    '+(f'invoke-virtual {{p2}}, {layer}->getTrackType()Ljava/lang/String;\n    move-result-object v2' if scope=='layer' else 'const-string v2, "main"')
+        part=part.replace(call,site)
+        add(path,f'''
+.method private static astra{scope}{prop}({signature})F
+    .locals 5
+    invoke-virtual {{p0}}, {cls}->getProjectId()Ljava/lang/String;
+    move-result-object v0
+    {args}
+    const/4 v3, {idx}
+    invoke-virtual {{p0}}, {cls}->getNullCamera{prop}()F
+    move-result v4
+    invoke-static {{v0,v1,v2,v3,v4}}, {rig}->project(Ljava/lang/String;FLjava/lang/String;IF)F
+    move-result v0
+    return v0
+.end method''')
+    path.write_text(txt[:a]+part+path.read_text()[b:])
+change(main,supercall,supercall+'\n    invoke-static {p0}, '+studio+'->init(Landroid/app/Activity;)V')
+
+
+# A snapshot revision invalidates a paused canvas as the camera sliders move.
+mi='Landroidx/compose/runtime/MutableIntState;'
+change(video,'# instance fields','# instance fields\n.field private astraRevision:'+mi)
+add(video,f'''
+.method public final astraRefresh()V
+    .locals 2
+    iget-object v0, p0, {state}->astraRevision:{mi}
+    if-eqz v0, :done
+    invoke-interface {{v0}}, {mi}->getIntValue()I
+    move-result v1
+    add-int/lit8 v1, v1, 1
+    invoke-interface {{v0,v1}}, {mi}->setIntValue(I)V
+    :done
+    return-void
+.end method
+.method private final astraObserve()V
+    .locals 1
+    iget-object v0, p0, {state}->astraRevision:{mi}
+    if-nez v0, :ready
+    const/4 v0, 0
+    invoke-static {{v0}}, Landroidx/compose/runtime/SnapshotIntStateKt;->mutableIntStateOf(I){mi}
+    move-result-object v0
+    iput-object v0, p0, {state}->astraRevision:{mi}
+    :ready
+    invoke-interface {{v0}}, {mi}->getIntValue()I
+    return-void
+.end method
+''')
+for scope in ('main','overlay'):
+    k=f'.method private static astra{scope}PanX({state})F\n    .locals 5'
+    change(video,k,k+f'\n    invoke-direct {{p0}}, {state}->astraObserve()V')
+

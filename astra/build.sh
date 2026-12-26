@@ -7,7 +7,7 @@ android="$ANDROID_HOME/platforms/android-36/android.jar"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p out "$tmp"/{compiled,java,tests}
-out="$PWD/out/Glowmotion Astra 1.0.apk"
+out="$PWD/out/Glowmotion Astra 1.1.apk"
 src="app/src/main/java/com/example/astra"
 download() {
     if [[ -n "${ASTRA_CACHE:-}" && -f "$ASTRA_CACHE/$1" ]]; then
@@ -44,7 +44,7 @@ fi
 "$bt/apksigner" verify --verbose --print-certs "$out"
 "$bt/zipalign" -c -P 16 4 "$out"
 "$bt/aapt" dump badging "$out" > "$tmp/badging"
-grep -F "name='com.aistudio.glowmation.astra1' versionCode='34'" "$tmp/badging"
+grep -F "name='com.aistudio.glowmation.astra2' versionCode='35'" "$tmp/badging"
 grep -F "native-code: 'arm64-v8a'" "$tmp/badging"
 if grep -Fxq 'application-debuggable' "$tmp/badging"; then echo 'Unexpected debuggable APK'; exit 1; fi
 python3 astra/verify.py "$tmp/first.apk" "$out"
