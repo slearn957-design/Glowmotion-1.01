@@ -1,0 +1,47 @@
+"""Use the user's .29 app classes. Never replace its UI with the older .17 screens."""
+from hashlib import sha256
+from pathlib import Path
+import sys, zipfile, struct
+
+BASE = "bf200efd89ae0fddddd560a6572dba73afc51a398b8ab7af7e4b5cfd8305ff10"
+OLD = "com.aistudio.glowmation.vzedrf"
+NEW = "com.aistudio.glowmation.astra1"
+PARTS = {"classes.dex":"classes7.dex", **{f"classes{i}.dex":f"classes{i}.dex" for i in range(3,7)}}
+
+def exact(data, src, dst, count):
+    if len(src) != len(dst) or data.count(src) != count:
+        raise ValueError(f"Unexpected resource pattern for {src!r}")
+    return data.replace(src, dst)
+
+def manifest(buf):
+    # Same-length UTF-16 values keep every string-pool offset intact.
+    def u(s): return s.encode('utf-16le')
+    buf = exact(buf,u(OLD),u(NEW),4)
+    buf = exact(buf,u("1.0.29"),u("1.0.34"),1)
+    return exact(buf,struct.pack('<HBBI',8,0,16,29),struct.pack('<HBBI',8,0,16,34),1)
+
+def prepare(source, directory):
+    if sha256(source.read_bytes()).hexdigest() != BASE:
+        raise ValueError("Expected gm-1.0.29-arm64.apk from the original gm-1.0 release")
+    with zipfile.ZipFile(source) as base, zipfile.ZipFile(directory/'editor.apk','w') as dest:
+        for entry in ('AndroidManifest.xml','resources.arsc'):
+            dest.writestr(entry,base.read(entry))
+        for part, original in PARTS.items():
+            dest.writestr(part,base.read(original))
+
+def package(source,directory):
+    with zipfile.ZipFile(source) as base, zipfile.ZipFile(directory/'rebuilt.apk') as code, zipfile.ZipFile(directory/'unsigned.apk','w',compresslevel=6) as out:
+        changes = {name:code.read(part) for part,name in PARTS.items()}
+        changes['AndroidManifest.xml']=manifest(base.read('AndroidManifest.xml'))
+        resources = exact(base.read('resources.arsc'),OLD.encode('utf-16le'),NEW.encode('utf-16le'),1)
+        changes['resources.arsc'] = exact(resources,b'Glowmation',b'Glowmotion',1)
+        changes['assets/starter_video.mp4']=(Path(__file__).resolve().parent.parent/'app/src/main/assets/starter_video.mp4').read_bytes()
+        for info in base.infolist():
+            name = info.filename
+            if name.startswith("META-INF/") and name.upper().endswith((".SF",".MF",".RSA",".EC",".DSA")): continue
+            payload = changes[name] if name in changes else base.read(info)
+            out.writestr(name,payload,compress_type=info.compress_type)
+        out.writestr('classes11.dex',(directory/'java/classes.dex').read_bytes(),compress_type=zipfile.ZIP_DEFLATED)
+
+if __name__ == '__main__':
+    {"prepare":prepare,"package":package}[sys.argv[1]](Path(sys.argv[2]), Path(sys.argv[3]))

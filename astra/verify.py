@@ -1,0 +1,28 @@
+"""Reject truncated packages, missing app classes, missing media or altered native dependencies."""
+import re, sys, zipfile, struct, os
+from pathlib import Path
+from stage import PARTS
+def class_names(buf):
+    def integer(offset): return struct.unpack_from('<I',buf,offset)[0]
+    def string(i):
+        pos=integer(integer(60)+4*i)
+        while buf[pos]&128: pos+=1
+        return buf[pos+1:buf.index(b'\0',pos+1)]
+    return {string(integer(integer(68)+integer(off)*4))
+            for off in range(integer(100),integer(100)+integer(96)*32,32)}
+with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2]) as built:
+    assert built.testzip() is None
+    assert len(built.namelist())==len(set(built.namelist()))
+    for path in original.namelist():
+        if path in PARTS.values():
+            before,after=original.read(path),built.read(path)
+            assert class_names(before)==class_names(after),path
+            if path=='classes4.dex':
+                for marker in [b'quick_keyframe_button',b'export_button',b'back_button',b'export_pause_button',b'resume_checkpoint_button',b'export_format_webm_alpha']:
+                    assert marker in before and marker in after,marker
+                assert b'Canvas preview' in built.read('classes11.dex')
+        elif path not in ['AndroidManifest.xml','resources.arsc','assets/starter_video.mp4'] and not path.startswith('META-INF/'):
+            assert original.read(path)==built.read(path),path
+    assert b'moov' in built.read('assets/starter_video.mp4')[:1024]
+    assert b'Lcom/example/astra/AstraTools;' in class_names(built.read('classes11.dex'))
+    print('All five app class inventories, untouched code, model assets, native libraries, control markers and ZIP integrity passed.')
