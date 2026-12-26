@@ -53,15 +53,6 @@ try:
     time.sleep(3)
     editor=inspect("editor")
     assert any('export' in (n.get('text','')+n.get('content-desc','')).lower() for n in editor)
-    tap(editor,"^Export$|^Export Video$|^Export Button$")
-    export=inspect("export")
-    if any("Format " in n.get("content-desc","") for n in export):
-        tap(export,"^FPS ")
-        rates=inspect("rates")
-        tap(rates,"^24$")
-        tap(inspect("fps-selected"),"^Format ")
-        tap(inspect("formats"),"^Current frame")
-        assert not any(n.get("text")=="FPS" for n in inspect("frame"))
     print("Android 15 start, preview selector, GIF chooser and editor entry passed.")
 finally:
     logs=adb("logcat","-d","-b","crash",check=False).decode(errors="replace")

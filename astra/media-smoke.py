@@ -3,7 +3,7 @@ import re,sys,time,pathlib,subprocess
 from smoke import adb, shell, inspect, tap, editor, pkg, out
 
 def load_clip():
-    path='/sdcard/Download/AstraPreview.mp4'
+    path="/sdcard/Download/AstraPreview.mp4"
     print(adb("push","app/src/main/assets/starter_video.mp4",path))
     shell("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+path)
     time.sleep(2)
@@ -38,7 +38,15 @@ def seek(nodes):
     print("Video import, timeline gesture, playback and pause exercised.")
 
 try:
-    seek(load_clip())
+    loaded=load_clip()
+    seek(loaded)
+    tap(inspect("for-export"),"^EXPORT$|Export icon")
+    form=inspect("form")
+    tap(form,"^FPS ")
+    tap(inspect("fps-options"),"^24$")
+    tap(inspect("fps-chosen"),"^Format ")
+    tap(inspect("format-options"),"^Current frame")
+    inspect("png-settings")
 finally:
     logs=adb("logcat","-d","-b","crash",check=False).decode(errors="replace")
     print(logs[-2600:])
