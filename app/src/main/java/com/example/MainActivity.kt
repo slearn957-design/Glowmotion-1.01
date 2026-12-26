@@ -66,6 +66,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    com.example.astra.PreviewRuntime.init(this)
     enableEdgeToEdge()
     applyImmersiveNavigationBars(force = true)
 
@@ -142,6 +143,13 @@ class MainActivity : ComponentActivity() {
         }
       }
     } catch (_: Exception) {}
+  }
+
+  @Deprecated("Forward existing document picker results")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+    if (!com.example.astra.AstraTools.result(this, requestCode, resultCode, data)) {
+      super.onActivityResult(requestCode, resultCode, data)
+    }
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {

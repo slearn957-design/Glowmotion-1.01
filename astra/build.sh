@@ -46,6 +46,7 @@ fi
 "$bt/aapt" dump badging "$out" > "$tmp/badging"
 grep -F "name='com.aistudio.glowmation.astra1' versionCode='34'" "$tmp/badging"
 grep -F "native-code: 'arm64-v8a'" "$tmp/badging"
+if grep -Fxq 'application-debuggable' "$tmp/badging"; then echo 'Unexpected debuggable APK'; exit 1; fi
 python3 astra/verify.py "$tmp/first.apk" "$out"
 for dex in classes{3..7}.dex classes11.dex; do
     unzip -p "$out" "$dex" > "$tmp/$dex"

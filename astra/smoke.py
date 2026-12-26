@@ -16,6 +16,9 @@ def inspect(name):
     (out/(name+".xml")).write_text(xml)
     nodes=list(ET.fromstring(xml).iter("node"))
     print(name, [n.get('text') or n.get('content-desc') for n in nodes if n.get('text') or n.get('content-desc')][:40],flush=True)
+    if any((node.get('text') or '').lower() == 'got it' and node.get('package') in ('android','com.android.systemui') for node in nodes):
+        tap(nodes, "^Got it$")
+        return inspect(name+"-app")
     assert shell("pidof",pkg), "Glowmotion stopped"
     return nodes
 
@@ -31,6 +34,7 @@ print("Device ABIs",shell("getprop","ro.product.cpu.abilist"),flush=True)
 install=adb("install","-r","out/Glowmotion Astra 1.0.apk",check=False).decode()
 print(install,flush=True)
 assert "Success" in install
+shell("settings","put","secure","immersive_mode_confirmations","confirmed")
 adb("logcat","-c")
 try:
     print(shell("am","start","-W","-n",pkg+"/com.example.MainActivity"))

@@ -352,86 +352,7 @@ object ProjectPersistenceManager {
         sourceUri: Uri,
         displayName: String? = null
     ): Uri = withContext(Dispatchers.IO) {
-        try {
-            if (sourceUri.scheme == "content") {
-                try {
-                    context.contentResolver.takePersistableUriPermission(
-                        sourceUri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (_: Exception) { }
-            }
-            if (sourceUri.scheme == "file") {
-                val existingPath = sourceUri.path
-                if (existingPath != null && existingPath.startsWith(projectsRootDir(context).absolutePath)) {
-                    val f = File(existingPath)
-                    if (f.exists() && f.length() > 0L) return@withContext sourceUri
-                }
-            }
-
-            val mediaDir = File(projectDir(context, projectId), "media").apply { mkdirs() }
-            var rawName = (displayName ?: getDisplayName(context, sourceUri) ?: "media_${System.currentTimeMillis()}")
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            if (!rawName.contains('.')) {
-                val mime = try { context.contentResolver.getType(sourceUri)?.lowercase() } catch (_: Exception) { null }
-                val inferredExt = mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
-                    ?.takeIf { it.isNotBlank() }
-                if (inferredExt != null) {
-                    rawName = "$rawName.$inferredExt"
-                }
-            }
-            val destFile = File(mediaDir, "${UUID.randomUUID().toString().take(8)}_$rawName")
-
-            var copied = false
-            if (sourceUri.scheme == "file" && !sourceUri.path.isNullOrBlank()) {
-                val srcFile = File(sourceUri.path!!)
-                if (srcFile.exists() && srcFile.length() > 0L) {
-                    FileInputStream(srcFile).use { input ->
-                        FileOutputStream(destFile).use { output ->
-                            input.copyTo(output)
-                            output.flush()
-                        }
-                    }
-                    copied = destFile.exists() && destFile.length() > 0L
-                }
-            }
-            if (!copied) {
-                val inputStream = try {
-                    context.contentResolver.openInputStream(sourceUri)
-                } catch (_: Exception) {
-                    null
-                } ?: try {
-                    context.contentResolver.openAssetFileDescriptor(sourceUri, "r")?.createInputStream()
-                } catch (_: Exception) {
-                    null
-                } ?: try {
-                    context.contentResolver.openFileDescriptor(sourceUri, "r")?.let { pfd ->
-                        FileInputStream(pfd.fileDescriptor)
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-                inputStream?.use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                        }
-                        output.flush()
-                    }
-                } ?: return@withContext sourceUri
-            }
-
-            if (destFile.exists() && destFile.length() > 0L) {
-                Uri.fromFile(destFile)
-            } else {
-                sourceUri
-            }
-        } catch (_: Exception) {
-            sourceUri
-        }
+        com.example.astra.MediaImport.copy(context, projectId, sourceUri, displayName)
     }
 
     fun isUriAccessible(context: Context, uri: Uri?): Boolean {
@@ -720,19 +641,8 @@ object ProjectPersistenceManager {
     }
 
     fun writeProjectJsonString(context: Context, projectId: String, json: String): Boolean {
-        return try {
-            synchronized(projectSaveLock) {
-                val file = projectJsonFile(context, projectId)
-                val tempFile = File(file.parentFile, "${file.name}.tmp")
-                tempFile.writeText(json)
-                if (!tempFile.renameTo(file)) {
-                    file.writeText(json)
-                    tempFile.delete()
-                }
-            }
-            true
-        } catch (_: Exception) {
-            false
+        return synchronized(projectSaveLock) {
+            com.example.astra.ProjectFiles.save(projectJsonFile(context, projectId), json)
         }
     }
 
@@ -1032,8 +942,7 @@ object ProjectPersistenceManager {
             val root = JSONObject(file.readText())
             root.put("name", trimmed)
             root.put("updatedAtMs", System.currentTimeMillis())
-            file.writeText(root.toString())
-            true
+            writeProjectJsonString(context, projectId, root.toString())
         } catch (_: Exception) {
             false
         }
@@ -1056,8 +965,7 @@ object ProjectPersistenceManager {
                 }
                 arr.put(obj)
             }
-            presetsFile(context).writeText(arr.toString())
-            true
+            com.example.astra.ProjectFiles.save(presetsFile(context), arr.toString())
         } catch (_: Exception) {
             false
         }
@@ -1108,7 +1016,7 @@ object ProjectPersistenceManager {
                 }
                 arr.put(obj)
             }
-            presetsFile(context).writeText(arr.toString())
+            com.example.astra.ProjectFiles.save(presetsFile(context), arr.toString())
         } catch (_: Exception) { }
     }
 

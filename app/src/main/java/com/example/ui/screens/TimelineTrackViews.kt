@@ -650,7 +650,7 @@ fun VideoClipsTrackRow(
 
             clips.forEachIndexed { index, clip ->
                 val isSelected = selectedTrackType == "main" && selectedClipId == clip.id
-                val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(36.dp)
+                val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(2.dp)
 
                 val currentClip by rememberUpdatedState(clip)
                 val currentTickWidthPx by rememberUpdatedState(tickWidthPx)
@@ -933,7 +933,7 @@ fun VideoClipsTrackRow(
                         TimelineClipFilmstripView(
                             uri = clip.uri,
                             mediaType = clip.mediaType,
-                            durationSecs = clip.durationSecs,
+                            durationSecs = com.example.astra.PreviewPolicy.sourceDuration(clip.durationSecs, clip.speedMultiplier),
                             sourceOffsetSecs = clip.sourceOffsetSecs,
                             isDark = isDark
                         )
@@ -1246,7 +1246,7 @@ fun AudioClipsTrackRow(
 
             clips.forEachIndexed { index, clip ->
                 val isSelected = selectedTrackType == "audio" && selectedClipId == clip.id
-                val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(36.dp)
+                val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(2.dp)
 
                 val currentClip by rememberUpdatedState(clip)
                 val currentTickWidthPx by rememberUpdatedState(tickWidthPx)
@@ -1761,7 +1761,7 @@ fun OverlayClipsTrackRow(
 
             clips.forEachIndexed { index, clip ->
                 val isSelected = selectedTrackType == "overlay" && selectedClipId == clip.id
-                val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(36.dp)
+                val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(2.dp)
 
                 val currentClip by rememberUpdatedState(clip)
                 val currentTickWidthPx by rememberUpdatedState(tickWidthPx)
@@ -2044,7 +2044,7 @@ fun OverlayClipsTrackRow(
                         TimelineClipFilmstripView(
                             uri = clip.uri,
                             mediaType = clip.mediaType,
-                            durationSecs = clip.durationSecs,
+                            durationSecs = com.example.astra.PreviewPolicy.sourceDuration(clip.durationSecs, clip.speedMultiplier),
                             sourceOffsetSecs = clip.sourceOffsetSecs,
                             isDark = isDark
                         )
@@ -2355,7 +2355,7 @@ fun TextClipsTrackRow(
 
             clips.forEachIndexed { index, clip ->
                 val isSelected = selectedTrackType == "text" && selectedClipId == clip.id
-                val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(36.dp)
+                val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(2.dp)
 
                 val currentClip by rememberUpdatedState(clip)
                 val currentTickWidthPx by rememberUpdatedState(tickWidthPx)
@@ -2820,7 +2820,7 @@ fun AdjustmentClipsTrackRow(
         val density = LocalDensity.current
         clips.forEachIndexed { index, clip ->
             val isSelected = selectedTrackType == "adjustment" && selectedClipId == clip.id
-            val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(36.dp)
+            val clipWidth = (clip.durationSecs * (tickWidthPx / density.density)).dp.coerceAtLeast(2.dp)
 
             val currentClip by rememberUpdatedState(clip)
             val currentTickWidthPx by rememberUpdatedState(tickWidthPx)

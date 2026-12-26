@@ -208,3 +208,50 @@ replace_body(persistence,'public final writeProjectJsonString(Landroid/content/C
     return v0
 ''')
 print('Integrated original editor, fullscreen, 7 preview surfaces, timeline, storage and home tools.')
+
+# A 36dp minimum used to paint short clips over the next cut. Leave the separate
+# touch handles intact while sizing the body by its real duration.
+track=ui/'TimelineTrackViewsKt.smali'
+lines=track.read_text().splitlines(True)
+sites=0
+for n,line in enumerate(lines):
+    if line.rstrip().endswith(', 0x24') and '"clipWidth' in ''.join(lines[n:n+48]):
+        lines[n]=line.replace('0x24','0x2')
+        sites+=1
+assert sites==5,sites
+track.write_text(''.join(lines))
+# The filmstrip samples source time, while its on-screen rectangle uses project time.
+clip='Lcom/example/ui/screens/TimelineClip;'
+for reg,dest in (('v96','v139'),('v97','v140')):
+    old=f'invoke-virtual/range {{{reg} .. {reg}}}, {clip}->getDurationSecs()F\n\n    move-result {dest}'
+    change(track,old,f'invoke-static/range {{{reg} .. {reg}}}, Lcom/example/ui/screens/TimelineTrackViewsKt;->astraSourceDuration({clip})F\n\n    move-result {dest}')
+add(track,f'''
+.method private static astraSourceDuration({clip})F
+    .locals 2
+    invoke-virtual {{p0}}, {clip}->getDurationSecs()F
+    move-result v0
+    invoke-virtual {{p0}}, {clip}->getSpeedMultiplier()F
+    move-result v1
+    invoke-static {{v0, v1}}, Lcom/example/astra/PreviewPolicy;->sourceDuration(FF)F
+    move-result v0
+    return v0
+.end method
+''')
+
+# Retain the same list, event targets and scroll state. Increase icon and label sizes.
+bottom=ui/'EditorBottomBarKt.smali'
+button,=[p for p in ui.glob('EditorBottomBarKt$*.smali') if 'bottom_tool_' in p.read_text()]
+change(bottom,'const/16 v7, 0x32','const/16 v7, 0x38')
+change(bottom,'invoke-virtual/range {v19 .. v19}, Lcom/example/ui/theme/AppThemeState;->getActiveGlowColor-0d7_KjU()J\n\n    move-result-wide v14','move-wide/from16 v14, v29')
+change(bottom,'const-wide v3, 0xff282b2fL','const-wide v3, 0xff101113L')
+change(bottom,'const-wide v3, 0xfff1f5f9L','const-wide v3, 0xfff8fafcL')
+for before,after in [('v11, 0x2c','v11, 0x32'),('v2, 0x10','v2, 0x14'),('v6, 0xc','v6, 0x9'),('v1, 0x8','v1, 0xa')]:
+    change(button,'const/16 '+before+'\n','const/16 '+after+'\n')
+change(button,'->getBold()Landroidx/compose/ui/text/font/FontWeight;', '->getMedium()Landroidx/compose/ui/text/font/FontWeight;')
+change(home,'const v21, 0x3e75c28f    # 0.24f','const v21, 0x3dcccccd    # 0.1f')
+change(home,'const/16 v3, 0x12\n','const/16 v3, 0xc\n')
+change(home,'const/16 v1, 0x26\n','const/16 v1, 0x2a\n')
+change(home,'const/16 v0, 0x13\n','const/16 v0, 0x9\n',2)
+for one,two,registers in [('v1','v2','v1, v2, v5, v3, v5'),('v1','v6','v1, v6, v5, v7, v5'),('v0','v1','v0, v1, v3, v2, v3')]:
+    change(persistence,'invoke-static {'+registers+'}, Lkotlin/io/FilesKt;->writeText$default(Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;ILjava/lang/Object;)V',
+           'invoke-static {'+one+', '+two+'}, '+project+'->writeOrThrow(Ljava/io/File;Ljava/lang/String;)V')

@@ -114,7 +114,10 @@ fun EditorTimelineSequencer(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
-    val tickWidthPx = with(density) { (110 * state.timelineZoomScale).dp.toPx() }
+    val timelineScale = com.example.astra.PreviewPolicy.zoom(
+        state.timelineZoomScale, state.totalProjectDuration, density.density
+    )
+    val tickWidthPx = with(density) { (110 * timelineScale).dp.toPx() }
     var activeDraggingTrack by remember { mutableStateOf<String?>(null) }
     var isScrubbingPlayhead by remember { mutableStateOf(false) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
@@ -136,7 +139,7 @@ fun EditorTimelineSequencer(
                         }
                     }
                 } else if (!state.timelineScrollState.isScrollInProgress && !isScrubbingPlayhead && activeDraggingTrack == null && state.activeDraggingClipId == null) {
-                    if (kotlin.math.abs(state.timelineScrollState.value - targetScroll) > 4) {
+                    if (kotlin.math.abs(state.timelineScrollState.value - targetScroll) > 0) {
                         isProgrammaticScroll = true
                         try {
                             state.timelineScrollState.scrollTo(targetScroll)
@@ -152,7 +155,7 @@ fun EditorTimelineSequencer(
     LaunchedEffect(tickWidthPx) {
         snapshotFlow { state.timelineScrollState.value }
             .collect { scrollVal ->
-                if (!isProgrammaticScroll && !state.isPlaying && activeDraggingTrack == null && state.activeDraggingClipId == null && tickWidthPx > 0f) {
+                if (state.timelineScrollState.isScrollInProgress && !isProgrammaticScroll && !state.isPlaying && activeDraggingTrack == null && state.activeDraggingClipId == null && tickWidthPx > 0f) {
                     val calculatedSecs = (scrollVal / tickWidthPx).coerceAtLeast(0f)
                     val maxClipEnd = listOf(
                         state.mainClips.maxOfOrNull { it.startSecs + it.durationSecs } ?: 0f,
@@ -173,7 +176,7 @@ fun EditorTimelineSequencer(
 
     val themeState = LocalAppThemeState.current
     val textColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val subTextColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF334155)
+    val subTextColor = if (isDark) Color(0xFFACB3BC) else Color(0xFF334155)
     val iconBtnTint = themeState.activeGlowColor
     val playBtnBg = themeState.activeGlowColor
     val playBtnTint = if (themeState.themeMode == AppThemeMode.GOLDEN || themeState.themeMode == AppThemeMode.WHITE) Color(0xFF0F172A) else Color.White
@@ -413,7 +416,7 @@ fun EditorTimelineSequencer(
                 Icon(
                     imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                     contentDescription = "Lock / Unlock Track",
-                    tint = if (isLocked) Color(0xFFF59E0B) else iconBtnTint,
+                    tint = if (isLocked) Color(0xFFFFB749) else iconBtnTint,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -462,7 +465,7 @@ fun EditorTimelineSequencer(
                     modifier = Modifier
                         .size(24.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (isDark) Color(0xFF1E2330) else Color(0xFFF1F5F9))
+                        .background(if (isDark) Color(0xFF282B2F) else Color(0xFFF1F5F9))
                         .border(1.dp, if (isDark) BorderDark else BorderLight, RoundedCornerShape(6.dp)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -815,7 +818,7 @@ fun EditorTimelineSequencer(
                     // Container holding all stacked layers and checkpoint vertical markers
                     Box(
                         modifier = Modifier
-                            .width((effectiveMaxSecs * 110 * state.timelineZoomScale).dp + trackStartPadding)
+                            .width((effectiveMaxSecs * 110 * timelineScale).dp + trackStartPadding)
                             .fillMaxHeight()
                     ) {
                         // Unified column holding all stacked layers - completely fluid vertical scroll without gesture blockage
@@ -1393,7 +1396,7 @@ private fun TimelineTimecodeBadge(state: VideoEditorState, isDark: Boolean) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(if (isDark) Color(0xFF181A20) else Color(0xFFE2E8F0))
+            .background(if (isDark) Color(0xFF202226) else Color(0xFFE2E8F0))
             .padding(horizontal = 7.dp, vertical = 3.dp)
     ) {
         Text(

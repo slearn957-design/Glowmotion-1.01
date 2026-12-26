@@ -32,6 +32,9 @@ public class Checks {
                 float scale=PreviewPolicy.zoom(3.5f,seconds,density);
                 check(scale>0 && (seconds+20f)*110f*scale*density<220001);
             }
+        check(PreviewPolicy.sourceDuration(12,0.5f)==6f);
+        check(PreviewPolicy.sourceDuration(12,2f)==24f);
+        check(PreviewPolicy.sourceDuration(1,Float.NaN)==1f);
         File directory=Files.createTempDirectory("astra-files").toFile();
         File target=new File(directory,"project.json");
         check(ProjectFiles.save(target,"old"));

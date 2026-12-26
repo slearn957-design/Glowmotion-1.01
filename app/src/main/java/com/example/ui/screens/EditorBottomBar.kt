@@ -119,11 +119,11 @@ fun EditorBottomBar(
 ) {
     val themeState = LocalAppThemeState.current
     val isDark = state.isDarkTheme
-    val barBg = if (isDark) Color(0xFF0B0D12) else Color(0xFFF8FAFC)
-    val panelBg = if (isDark) Color(0xFF141721) else Color(0xFFFFFFFF)
+    val barBg = if (isDark) Color(0xFF101113) else Color(0xFFF8FAFC)
+    val panelBg = if (isDark) Color(0xFF1B1D20) else Color(0xFFFFFFFF)
     val textColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val iconBtnTint = themeState.activeGlowColor
-    val iconBtnBg = if (isDark) Color(0xFF1E2330) else Color(0xFFF1F5F9)
+    val iconBtnTint = textColor
+    val iconBtnBg = barBg
 
     Column(
         modifier = modifier
@@ -164,7 +164,7 @@ fun EditorBottomBar(
                 state = state.bottomToolsScrollState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(56.dp)
                     .padding(top = 2.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp),
@@ -175,7 +175,7 @@ fun EditorBottomBar(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .height(44.dp)
+                            .height(50.dp)
                             .testTag("bottom_tool_${toolName.lowercase().replace(" ", "_")}")
                             .clip(RoundedCornerShape(8.dp))
                             .background(iconBtnBg)
@@ -332,20 +332,20 @@ fun EditorBottomBar(
                                     state.showToastNotification = true
                                 }
                             }
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Icon(
                             imageVector = getBottomToolIcon(toolName),
                             contentDescription = toolName,
                             tint = iconBtnTint,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = toolName,
                             color = iconBtnTint,
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis

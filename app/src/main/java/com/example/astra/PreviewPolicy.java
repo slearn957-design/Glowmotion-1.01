@@ -34,6 +34,10 @@ public final class PreviewPolicy {
         return Math.min(requested,max);
     }
 
+    public static float sourceDuration(float duration, float speed) {
+        return duration * (Float.isFinite(speed) ? Math.min(8f, Math.max(.1f,speed)) : 1f);
+    }
+
     public static int[] fit(int width, int height, int maxWidth, int maxHeight) {
         if (width <= 0 || height <= 0) throw new IllegalArgumentException("Missing frame size");
         double scale = Math.min(1d, Math.min((double)maxWidth / width, (double)maxHeight / height));

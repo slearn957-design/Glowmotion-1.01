@@ -2178,13 +2178,13 @@ fun EditorCanvasView(
                                                                         if (!mainNeedsAdvancedAdjust && state.isPlaying && mainFallbackBmp != null) {
                                                                             null
                                                                         } else {
-                                                                            val stepUs = if (mainNeedsAdvancedAdjust && state.isPlaying) 100_000L else 66_000L
+                                                                            val stepUs = com.example.astra.PreviewRuntime.stepUs(state.isPlaying)
                                                                             val localUs = (((state.currentTimeSecs - activeMainClip.startSecs).coerceAtLeast(0f) * activeMainClip.speedMultiplier.coerceIn(0.1f, 8f) + activeMainClip.sourceOffsetSecs) * 1_000_000L).toLong()
                                                                             (localUs / stepUs) * stepUs
                                                                         }
                                                                     }.distinctUntilChanged().conflate().collect { qUs ->
                                                                         if (qUs != null) {
-                                                                            val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeMediaUri, qUs, targetHeight = 480)
+                                                                            val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeMediaUri, qUs, targetHeight = com.example.astra.PreviewRuntime.frameHeight())
                                                                             if (decoded != null) {
                                                                                 mainFallbackBmp = decoded
                                                                                 if (mainNeedsAdvancedAdjust) {
@@ -2336,7 +2336,7 @@ fun EditorCanvasView(
                                                                     uri = activeMediaUri,
                                                                     mediaType = "Photo",
                                                                     timestampSecs = 0f,
-                                                                    maxPreviewDim = 960
+                                                                    maxPreviewDim = com.example.astra.PreviewRuntime.photoSide(false)
                                                                 )
                                                             }
                                                             if (rawPhoto != null) {
@@ -2819,13 +2819,13 @@ fun EditorCanvasView(
                                                                                 if (!ovNeedsAdvancedAdjust && state.isPlaying && ovFallbackBmp != null) {
                                                                                     null
                                                                                 } else {
-                                                                                    val stepUs = if (ovNeedsAdvancedAdjust && state.isPlaying) 100_000L else 66_000L
+                                                                                    val stepUs = com.example.astra.PreviewRuntime.stepUs(state.isPlaying)
                                                                                     val localUs = (((state.currentTimeSecs - activeOverlayClip.startSecs).coerceAtLeast(0f) * activeOverlayClip.speedMultiplier.coerceIn(0.1f, 8f) + activeOverlayClip.sourceOffsetSecs) * 1_000_000L).toLong()
                                                                                     (localUs / stepUs) * stepUs
                                                                                 }
                                                                             }.distinctUntilChanged().conflate().collect { qUs ->
                                                                                 if (qUs != null) {
-                                                                                    val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeOverlayUri, qUs, targetHeight = 480)
+                                                                                    val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeOverlayUri, qUs, targetHeight = com.example.astra.PreviewRuntime.frameHeight())
                                                                                     if (decoded != null) {
                                                                                         ovFallbackBmp = decoded
                                                                                         if (ovNeedsAdvancedAdjust) {
@@ -2975,9 +2975,9 @@ fun EditorCanvasView(
                                                                     }
                                                                     snapshotFlow {
                                                                         val localUs = (((state.currentTimeSecs - activeOverlayClip.startSecs).coerceAtLeast(0f) * activeOverlayClip.speedMultiplier.coerceIn(0.1f, 8f) + activeOverlayClip.sourceOffsetSecs) * 1_000_000L).toLong()
-                                                                        (localUs / 66_000L) * 66_000L
+                                                                        com.example.astra.PreviewPolicy.sampleTime(localUs, com.example.astra.PreviewRuntime.stepUs(state.isPlaying))
                                                                     }.distinctUntilChanged().conflate().collect { qUs ->
-                                                                        val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeOverlayUri, qUs, targetHeight = 480)
+                                                                        val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeOverlayUri, qUs, targetHeight = com.example.astra.PreviewRuntime.frameHeight())
                                                                         if (decoded != null) {
                                                                             secondaryOvBmp = decoded
                                                                             if (ovNeedsAdvancedAdjust) {
@@ -3023,7 +3023,7 @@ fun EditorCanvasView(
                                                                             uri = activeOverlayUri,
                                                                             mediaType = "Photo",
                                                                             timestampSecs = 0f,
-                                                                            maxPreviewDim = 960
+                                                                            maxPreviewDim = com.example.astra.PreviewRuntime.photoSide(false)
                                                                         )
                                                                     }
                                                                     if (rawPhoto != null) {

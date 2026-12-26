@@ -72,6 +72,7 @@ fun HomeScreen(
             .padding(14.dp)
     ) {
         HeroCard(onCreateClick)
+        androidx.compose.ui.viewinterop.AndroidView(factory = { com.example.astra.AstraTools().invoke(it) })
 
         Spacer(modifier = Modifier.height(18.dp))
         Text(
@@ -135,9 +136,9 @@ fun HeroCard(onCreateClick: () -> Unit) {
         )
     } else if (isDark) {
         listOf(
-            themeState.activeGlowColor.copy(alpha = 0.24f),
-            Color(0xFF181524),
-            Color(0xFF0F1017)
+            themeState.activeGlowColor.copy(alpha = 0.10f),
+            Color(0xFF202226),
+            Color(0xFF17191C)
         )
     } else {
         listOf(
@@ -163,7 +164,7 @@ fun HeroCard(onCreateClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .height(152.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 brush = Brush.linearGradient(colors = cardColors)
             )
@@ -185,7 +186,7 @@ fun HeroCard(onCreateClick: () -> Unit) {
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    "Start editing with dynamic AI tools and templates to craft unique animations.",
+                    "Start with a photo or video. Add layers, sound and keyframes.",
                     fontSize = 11.sp,
                     color = cardSubtitleColor,
                     lineHeight = 14.sp
@@ -198,15 +199,15 @@ fun HeroCard(onCreateClick: () -> Unit) {
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                 modifier = Modifier
                     .width(160.dp)
-                    .height(38.dp)
+                    .height(42.dp)
                     .enchantedGlow(
                         glowColor = themeState.activeGlowColor,
                         isGlowActive = themeState.isGlowEnabled,
-                        cornerRadius = 19.dp
+                        cornerRadius = 9.dp
                     )
                     .background(
                         brush = Brush.linearGradient(colors = buttonGradient),
-                        shape = RoundedCornerShape(19.dp)
+                        shape = RoundedCornerShape(9.dp)
                     )
             ) {
                 Icon(

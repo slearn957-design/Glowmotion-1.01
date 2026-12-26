@@ -54,7 +54,7 @@ enum class AppFontChoice(val displayName: String, val fontFamily: FontFamily) {
 class AppThemeState {
     var themeMode by mutableStateOf(AppThemeMode.GOLDEN)
     var fontChoice by mutableStateOf(AppFontChoice.MODERN_SANS)
-    var isGlowEnabled by mutableStateOf(true)
+    var isGlowEnabled by mutableStateOf(false)
     var showThemeSettingsDialog by mutableStateOf(false)
 
     val activeGlowColor: Color

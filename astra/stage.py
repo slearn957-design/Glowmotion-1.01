@@ -18,6 +18,10 @@ def manifest(buf):
     def u(s): return s.encode('utf-16le')
     buf = exact(buf,u(OLD),u(NEW),4)
     buf = exact(buf,u("1.0.29"),u("1.0.34"),1)
+    # The pinned manifest maps binary XML string 7 to android:debuggable.
+    # Disable debugger attachment in the distributed standalone build.
+    flag = struct.pack("<IIHBBI",7,0xffffffff,8,0,0x12,0xffffffff)
+    buf = exact(buf,flag,flag[:-4]+bytes(4),1)
     return exact(buf,struct.pack('<HBBI',8,0,16,29),struct.pack('<HBBI',8,0,16,34),1)
 
 def prepare(source, directory):

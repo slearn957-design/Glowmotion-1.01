@@ -41,6 +41,10 @@ public final class ProjectFiles {
         } finally { if (staged.exists()) staged.delete(); }
     }
 
+    public static void writeOrThrow(File file,String json) throws IOException {
+        if(!save(file,json)) throw new IOException("Could not write project data");
+    }
+
     public static synchronized boolean save(File file, String json) {
         if(json==null || json.trim().isEmpty()) return false;
         try {

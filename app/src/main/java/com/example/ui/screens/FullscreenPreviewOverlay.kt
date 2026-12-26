@@ -630,14 +630,14 @@ fun FullscreenPreviewOverlay(
                                                                             mutableStateOf<android.graphics.Bitmap?>(null)
                                                                         }
                                                                         val mainLocalUs = ((((currentTimeSecs - (activeMainClip?.startSecs ?: 0f)).coerceAtLeast(0f) * (activeMainClip?.speedMultiplier ?: 1f).coerceIn(0.1f, 8f) + (activeMainClip?.sourceOffsetSecs ?: 0f))) * 1_000_000L).toLong()
-                                                                        val stepUs = if (mainNeedsAdvancedAdjust && isPlaying) 100_000L else 66_000L
+                                                                        val stepUs = com.example.astra.PreviewRuntime.stepUs(isPlaying)
                                                                         val mainQuantUs = (mainLocalUs / stepUs) * stepUs
                                                                         LaunchedEffect(activeUri, mainQuantUs, isPlaying, mainNeedsAdvancedAdjust, mainAdjustSig) {
                                                                             if (!mainNeedsAdvancedAdjust) {
                                                                                 fsMainAdvVideoBmp = null
                                                                             }
                                                                             if (mainNeedsAdvancedAdjust || !isPlaying || fsMainFallbackBmp == null) {
-                                                                                val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeUri, mainQuantUs, targetHeight = 480)
+                                                                                val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeUri, mainQuantUs, targetHeight = com.example.astra.PreviewRuntime.frameHeight())
                                                                                 if (decoded != null) {
                                                                                     fsMainFallbackBmp = decoded
                                                                                     if (mainNeedsAdvancedAdjust) {
@@ -761,12 +761,12 @@ fun FullscreenPreviewOverlay(
                                                                         mutableStateOf<android.graphics.Bitmap?>(null)
                                                                     }
                                                                     val localUs = ((((currentTimeSecs - (activeMainClip?.startSecs ?: 0f)).coerceAtLeast(0f) * (activeMainClip?.speedMultiplier ?: 1f).coerceIn(0.1f, 8f) + (activeMainClip?.sourceOffsetSecs ?: 0f))) * 1_000_000L).toLong()
-                                                                    val quantUs = (localUs / 66_000L) * 66_000L
+                                                                    val quantUs = com.example.astra.PreviewPolicy.sampleTime(localUs, com.example.astra.PreviewRuntime.stepUs(isPlaying))
                                                                     LaunchedEffect(activeUri, quantUs, mainNeedsAdvancedAdjust, mainAdjustSig) {
                                                                         if (!mainNeedsAdvancedAdjust) {
                                                                             fallbackGradedMainBmp = null
                                                                         }
-                                                                        val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeUri, quantUs, targetHeight = 480)
+                                                                        val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeUri, quantUs, targetHeight = com.example.astra.PreviewRuntime.frameHeight())
                                                                         if (decoded != null) {
                                                                             fallbackMainBmp = decoded
                                                                             if (mainNeedsAdvancedAdjust) {
@@ -808,7 +808,7 @@ fun FullscreenPreviewOverlay(
                                                                         uri = activeUri,
                                                                         mediaType = "Photo",
                                                                         timestampSecs = 0f,
-                                                                        maxPreviewDim = 960
+                                                                        maxPreviewDim = com.example.astra.PreviewRuntime.photoSide(false)
                                                                     )
                                                                 }
                                                                 if (rawPhoto != null) {
@@ -1192,14 +1192,14 @@ fun FullscreenPreviewOverlay(
                                                                                     mutableStateOf<android.graphics.Bitmap?>(null)
                                                                                 }
                                                                                 val ovLocalUs = (((currentTimeSecs - ovClip.startSecs).coerceAtLeast(0f) * ovClip.speedMultiplier.coerceIn(0.1f, 8f) + ovClip.sourceOffsetSecs) * 1_000_000L).toLong()
-                                                                                val ovStepUs = if (ovNeedsAdvancedAdjust && isPlaying) 100_000L else 66_000L
+                                                                                val ovStepUs = com.example.astra.PreviewRuntime.stepUs(isPlaying)
                                                                                 val ovQuantUs = (ovLocalUs / ovStepUs) * ovStepUs
                                                                                 LaunchedEffect(ovUri, ovQuantUs, isPlaying, ovNeedsAdvancedAdjust, ovAdjustSig) {
                                                                                     if (!ovNeedsAdvancedAdjust) {
                                                                                         fsOvAdvVideoBmp = null
                                                                                     }
                                                                                     if (ovNeedsAdvancedAdjust || !isPlaying || fsOvFallbackBmp == null) {
-                                                                                        val decoded = VideoThumbnailHelper.getFrameThumbnail(context, ovUri, ovQuantUs, targetHeight = 480)
+                                                                                        val decoded = VideoThumbnailHelper.getFrameThumbnail(context, ovUri, ovQuantUs, targetHeight = com.example.astra.PreviewRuntime.frameHeight())
                                                                                         if (decoded != null) {
                                                                                             fsOvFallbackBmp = decoded
                                                                                             if (ovNeedsAdvancedAdjust) {
@@ -1322,12 +1322,12 @@ fun FullscreenPreviewOverlay(
                                                                             mutableStateOf<android.graphics.Bitmap?>(null)
                                                                         }
                                                                         val localVideoTimeUs = (((currentTimeSecs - ovClip.startSecs).coerceAtLeast(0f) * ovClip.speedMultiplier.coerceIn(0.1f, 8f) + ovClip.sourceOffsetSecs) * 1_000_000L).toLong()
-                                                                        val quantizedTimeUs = (localVideoTimeUs / 66_000L) * 66_000L
+                                                                        val quantizedTimeUs = com.example.astra.PreviewPolicy.sampleTime(localVideoTimeUs, com.example.astra.PreviewRuntime.stepUs(isPlaying))
                                                                         LaunchedEffect(ovUri, quantizedTimeUs, ovNeedsAdvancedAdjust, ovAdjustSig) {
                                                                             if (!ovNeedsAdvancedAdjust) {
                                                                                 secondaryFsOvGradedBmp = null
                                                                             }
-                                                                            val decoded = VideoThumbnailHelper.getFrameThumbnail(context, ovUri, quantizedTimeUs, targetHeight = 480)
+                                                                            val decoded = VideoThumbnailHelper.getFrameThumbnail(context, ovUri, quantizedTimeUs, targetHeight = com.example.astra.PreviewRuntime.frameHeight())
                                                                             if (decoded != null) {
                                                                                 secondaryFsOvBmp = decoded
                                                                                 if (ovNeedsAdvancedAdjust) {
@@ -1368,7 +1368,7 @@ fun FullscreenPreviewOverlay(
                                                                                 uri = ovUri,
                                                                                 mediaType = "Photo",
                                                                                 timestampSecs = 0f,
-                                                                                maxPreviewDim = 960
+                                                                                maxPreviewDim = com.example.astra.PreviewRuntime.photoSide(false)
                                                                             )
                                                                         }
                                                                         if (rawPhoto != null) {

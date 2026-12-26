@@ -1096,7 +1096,7 @@ fun EditorScreen(
             ExoPlayer.Builder(context).build().apply {
                 repeatMode = Player.REPEAT_MODE_OFF
                 playWhenReady = false
-                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                setSeekParameters(SeekParameters.EXACT)
             }
         } catch (t: Throwable) {
             reportEditorInitError("$label ExoPlayer init", t)
@@ -1595,7 +1595,7 @@ fun EditorScreen(
                 val hasAnyPlayableMainVideo = state.mainClips.any { it.mediaType == "Video" && it.uri != null && it.mediaIdentity !in state.deletedMediaIdentities }
                 if (mainExoPlayer != null && activeMainClip != null && activeMainClip.mediaType == "Video" && mainUri != null && activeMainClip.mediaIdentity !in state.deletedMediaIdentities) {
                     try {
-                        val clipLocalSec = (curTime - activeMainClip.startSecs).coerceAtLeast(0f) + activeMainClip.sourceOffsetSecs
+                        val clipLocalSec = (curTime - activeMainClip.startSecs).coerceAtLeast(0f) * activeMainClip.speedMultiplier.coerceIn(0.1f, 8f) + activeMainClip.sourceOffsetSecs
                         val posMs = (clipLocalSec * 1000).toLong()
                         val currentUri = mainExoPlayer.currentMediaItem?.localConfiguration?.uri
                         if (currentUri != mainUri) {
@@ -1630,7 +1630,7 @@ fun EditorScreen(
                 val ovPlayer = overlayExoPlayer
                 if (ovPlayer != null && activeOverlayClip != null && activeOverlayClip.mediaType == "Video" && overlayUri != null && activeOverlayClip.mediaIdentity !in state.deletedMediaIdentities) {
                     try {
-                        val clipLocalSec = (curTime - activeOverlayClip.startSecs).coerceAtLeast(0f) + activeOverlayClip.sourceOffsetSecs
+                        val clipLocalSec = (curTime - activeOverlayClip.startSecs).coerceAtLeast(0f) * activeOverlayClip.speedMultiplier.coerceIn(0.1f, 8f) + activeOverlayClip.sourceOffsetSecs
                         val posMs = (clipLocalSec * 1000).toLong()
                         val currentUri = ovPlayer.currentMediaItem?.localConfiguration?.uri
                         if (currentUri != overlayUri) {
@@ -1665,7 +1665,7 @@ fun EditorScreen(
                 val audPlayer = audioExoPlayer
                 if (audPlayer != null && activeAudioClip != null && audioUri != null && activeAudioClip.mediaIdentity !in state.deletedMediaIdentities) {
                     try {
-                        val clipLocalSec = (curTime - activeAudioClip.startSecs).coerceAtLeast(0f) + activeAudioClip.sourceOffsetSecs
+                        val clipLocalSec = (curTime - activeAudioClip.startSecs).coerceAtLeast(0f) * activeAudioClip.speedMultiplier.coerceIn(0.1f, 8f) + activeAudioClip.sourceOffsetSecs
                         val posMs = (clipLocalSec * 1000).toLong()
                         val currentUri = audPlayer.currentMediaItem?.localConfiguration?.uri
                         if (currentUri != audioUri) {
@@ -1710,7 +1710,7 @@ fun EditorScreen(
                         buildSafeExoPlayer("Audio ${extraClip.name}") ?: return@forEach
                     }
                     try {
-                        val clipLocalSec = (curTime - extraClip.startSecs).coerceAtLeast(0f) + extraClip.sourceOffsetSecs
+                        val clipLocalSec = (curTime - extraClip.startSecs).coerceAtLeast(0f) * extraClip.speedMultiplier.coerceIn(0.1f, 8f) + extraClip.sourceOffsetSecs
                         val posMs = (clipLocalSec * 1000).toLong()
                         val currentUri = extraPlayer.currentMediaItem?.localConfiguration?.uri
                         if (currentUri != extraUri) {
@@ -1792,8 +1792,7 @@ fun EditorScreen(
         }.distinctUntilChanged().collect { snap ->
             if (snap == null) return@collect
             val curTime = snap.timeSecs
-            val isMotionTool = snap.activeTool == "Motion Tracker" || snap.activeTool == "Motion Track"
-            val targetSeekParams = if (isMotionTool || snap.isScrubbingBar) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC
+            val targetSeekParams = SeekParameters.EXACT
 
             // Main video player seek
             val activeMainClip = state.getActiveMainClip()?.takeIf { !it.isHidden }
@@ -1844,7 +1843,7 @@ fun EditorScreen(
             if (ovPlayer != null && activeOverlayClip != null && overlayUri != null) {
                 try {
                     ovPlayer.setSeekParameters(targetSeekParams)
-                    val clipLocalSec = (curTime - activeOverlayClip.startSecs).coerceAtLeast(0f) + activeOverlayClip.sourceOffsetSecs
+                    val clipLocalSec = (curTime - activeOverlayClip.startSecs).coerceAtLeast(0f) * activeOverlayClip.speedMultiplier.coerceIn(0.1f, 8f) + activeOverlayClip.sourceOffsetSecs
                     val posMs = (clipLocalSec * 1000).toLong()
                     val currentUri = ovPlayer.currentMediaItem?.localConfiguration?.uri
                     if (currentUri != overlayUri) {
@@ -1883,7 +1882,7 @@ fun EditorScreen(
             val audPlayer = audioExoPlayer
             if (audPlayer != null && activeAudioClip != null && audioUri != null) {
                 try {
-                    val clipLocalSec = (curTime - activeAudioClip.startSecs).coerceAtLeast(0f) + activeAudioClip.sourceOffsetSecs
+                    val clipLocalSec = (curTime - activeAudioClip.startSecs).coerceAtLeast(0f) * activeAudioClip.speedMultiplier.coerceIn(0.1f, 8f) + activeAudioClip.sourceOffsetSecs
                     val posMs = (clipLocalSec * 1000).toLong()
                     val currentUri = audPlayer.currentMediaItem?.localConfiguration?.uri
                     if (currentUri != audioUri) {
@@ -1913,7 +1912,7 @@ fun EditorScreen(
                     val extraUri = extraClip.uri ?: return@forEach
                     val extraPlayer = secondaryAudioPlayers[extraClip.id] ?: return@forEach
                     try {
-                        val clipLocalSec = (curTime - extraClip.startSecs).coerceAtLeast(0f) + extraClip.sourceOffsetSecs
+                        val clipLocalSec = (curTime - extraClip.startSecs).coerceAtLeast(0f) * extraClip.speedMultiplier.coerceIn(0.1f, 8f) + extraClip.sourceOffsetSecs
                         val posMs = (clipLocalSec * 1000).toLong()
                         if (extraPlayer.currentMediaItem?.localConfiguration?.uri != extraUri) {
                             extraPlayer.setMediaItem(MediaItem.fromUri(extraUri))
@@ -2242,7 +2241,7 @@ fun EditorScreen(
                 onExportClick = { state.isExportScreenActive = true }
             )
         },
-        containerColor = if (state.isDarkTheme) Color(0xFF0F0F0F) else Color(0xFFF8FAFC)
+        containerColor = if (state.isDarkTheme) Color(0xFF121315) else Color(0xFFF8FAFC)
     ) { innerPadding ->
         Column(
             modifier = Modifier

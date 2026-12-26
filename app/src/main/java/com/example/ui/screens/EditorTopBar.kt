@@ -42,9 +42,9 @@ fun EditorTopBar(
 ) {
     val themeState = LocalAppThemeState.current
     val isLight = themeState.themeMode.isLight
-    val topBarBg = if (isLight) Color(0xFFFFFFFF) else Color(0xFF0F0F0F)
+    val topBarBg = if (isLight) Color(0xFFFFFFFF) else Color(0xFF121315)
     val titleTextColor = if (isLight) Color(0xFF0F172A) else Color.White
-    val chipBg = if (isLight) Color(0xFFF1F5F9) else Color(0xFF1E1E1E)
+    val chipBg = if (isLight) Color(0xFFF1F5F9) else Color(0xFF232528)
     val chipText = if (isLight) Color(0xFF0F172A) else Color.White
 
     Row(
@@ -87,7 +87,7 @@ fun EditorTopBar(
                         .background(themeState.activeGlowColor)
                 )
                 Text(
-                    text = "Editing Core",
+                    text = "Editor",
                     color = themeState.activeGlowColor,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 13.sp,
@@ -134,7 +134,7 @@ fun EditorTopBar(
                     expanded = expandedRes,
                     onDismissRequest = { expandedRes = false },
                     modifier = Modifier
-                        .background(if (isLight) Color(0xFFFFFFFF) else Color(0xFF161616))
+                        .background(if (isLight) Color(0xFFFFFFFF) else Color(0xFF1B1C1F))
                         .border(width = 1.dp, color = themeState.activeGlowColor.copy(alpha = 0.5f), shape = RoundedCornerShape(8.dp))
                 ) {
                     listOf("420P", "720P", "1080P", "2K", "4K").forEach { res ->
@@ -191,7 +191,7 @@ fun EditorTopBar(
                     expanded = expandedFps,
                     onDismissRequest = { expandedFps = false },
                     modifier = Modifier
-                        .background(if (isLight) Color(0xFFFFFFFF) else Color(0xFF161616))
+                        .background(if (isLight) Color(0xFFFFFFFF) else Color(0xFF1B1C1F))
                         .border(width = 1.dp, color = themeState.activeGlowColor.copy(alpha = 0.5f), shape = RoundedCornerShape(8.dp))
                 ) {
                     listOf("60", "30", "24", "20", "10").forEach { fpsVal ->

@@ -15,7 +15,7 @@ import kotlin.math.max
 
 object VideoThumbnailHelper {
     // In-memory LRU cache for frame thumbnails and waveforms
-    private val thumbnailCache = LruCache<String, Bitmap>(300)
+    private val thumbnailCache = com.example.astra.PreviewRuntime.cache()
     private val audioWaveformCache = LruCache<String, FloatArray>(50)
 
     fun clearCacheForUri(uri: Uri? = null) {
@@ -69,97 +69,7 @@ object VideoThumbnailHelper {
         targetHeight: Int = 90,
         bucketUs: Long = 100_000L
     ): Map<Long, Bitmap> = withContext(Dispatchers.IO) {
-        val safeBucket = bucketUs.coerceAtLeast(1_000L)
-        val result = mutableMapOf<Long, Bitmap>()
-        val missingTimes = mutableListOf<Long>()
-
-        for (timeUs in timeUsList) {
-            val cacheKey = "${uri}_${timeUs / safeBucket}_${targetHeight}"
-            val cached = thumbnailCache.get(cacheKey)
-            if (cached != null) {
-                result[timeUs] = cached
-            } else {
-                missingTimes.add(timeUs)
-            }
-        }
-
-        if (missingTimes.isEmpty()) {
-            return@withContext result
-        }
-
-        if (uri.scheme == "file") {
-            val file = java.io.File(uri.path ?: "")
-            if (!file.exists() || file.length() == 0L) {
-                return@withContext result
-            }
-        }
-
-        val retriever = MediaMetadataRetriever()
-        val maxScaledWidth = (targetHeight * 2).coerceAtLeast(120)
-        try {
-            var opened = false
-            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                try {
-                    retriever.setDataSource(uri.path)
-                    opened = true
-                } catch (_: Exception) { }
-            }
-            if (!opened) {
-                try {
-                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                        retriever.setDataSource(pfd.fileDescriptor)
-                        opened = true
-                    }
-                } catch (_: Exception) { }
-            }
-            if (!opened) {
-                retriever.setDataSource(context, uri)
-            }
-            for (timeUs in missingTimes) {
-                val cacheKey = "${uri}_${timeUs / safeBucket}_${targetHeight}"
-                val bitmap: Bitmap? = try {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(
-                            timeUs,
-                            MediaMetadataRetriever.OPTION_CLOSEST,
-                            maxScaledWidth,
-                            targetHeight
-                        ) ?: retriever.getScaledFrameAtTime(
-                            timeUs,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            maxScaledWidth,
-                            targetHeight
-                        ) ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                    } else {
-                        retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                    } ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.getFrameAtTime(timeUs) ?: retriever.frameAtTime
-                } catch (_: Exception) {
-                    null
-                }
-
-                if (bitmap != null) {
-                    val scaled = if (bitmap.height <= targetHeight) {
-                        bitmap
-                    } else {
-                        val targetWidth = (targetHeight * bitmap.width / bitmap.height.coerceAtLeast(1)).coerceIn(60, maxScaledWidth)
-                        val resized = Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
-                        if (resized !== bitmap) {
-                            bitmap.recycle()
-                        }
-                        resized
-                    }
-                    thumbnailCache.put(cacheKey, scaled)
-                    result[timeUs] = scaled
-                }
-            }
-        } catch (_: Exception) {
-            // Gracefully handle any retrieval issues
-        } finally {
-            try { retriever.release() } catch (_: Exception) {}
-        }
-
-        result
+        com.example.astra.FrameLoader.batch(context, uri, timeUsList, targetHeight, bucketUs)
     }
 
     /**

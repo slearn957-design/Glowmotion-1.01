@@ -153,7 +153,7 @@ fun TopBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                "Glowmation",
+                "Glowmotion",
                 fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
                 fontSize = 20.sp,
                 letterSpacing = (-0.5).sp,

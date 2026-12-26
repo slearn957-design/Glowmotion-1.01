@@ -3,9 +3,9 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Cinema Dark Obsidian & Charcoal Backgrounds
-val BgDark = Color(0xFF0B0D12)
-val SurfaceDark = Color(0xFF141721)
-val SurfaceVariantDark = Color(0xFF1E2330)
+val BgDark = Color(0xFF101113)
+val SurfaceDark = Color(0xFF1B1D20)
+val SurfaceVariantDark = Color(0xFF282B2F)
 
 // Clean High-Contrast Light Mode
 val BgLight = Color(0xFFF8FAFC)
@@ -13,16 +13,16 @@ val SurfaceLight = Color(0xFFFFFFFF)
 val SurfaceVariantLight = Color(0xFFF1F5F9)
 
 // Professional Cinema Dark & Amber Gold Palette
-val AmberGoldPrimary = Color(0xFFF59E0B) // Warm Amber Gold
+val AmberGoldPrimary = Color(0xFFFFB749) // Warm Amber Gold
 val AmberGoldDark = Color(0xFFD97706)    // Deep Rich Amber
 val AmberGoldLight = Color(0xFFFCD34D)   // Soft Gold
-val AmberGoldGlow = Color(0xFFFBBF24)    // Radiant Gold
+val AmberGoldGlow = Color(0xFFFFCA75)    // Radiant Gold
 val AmberGoldDeep = Color(0xFFB45309)    // Dark Amber Accent
 
 val AccentPrimary = AmberGoldPrimary
 val AccentSecondary = AmberGoldDark
 val AccentTertiary = AmberGoldGlow
-val Gold = Color(0xFFF59E0B)
+val Gold = Color(0xFFFFB749)
 
 // Mapped aliases for Cinema Dark & Amber Gold overhaul across all app screens
 val PurplePrimary = AmberGoldPrimary
@@ -32,8 +32,8 @@ val PurpleGlow = AmberGoldGlow
 
 // Typography & Borders - Dark Mode
 val TextPrimaryDark = Color(0xFFF8FAFC)
-val TextSecondaryDark = Color(0xFF94A3B8)
-val BorderDark = Color(0xFF2B3245)
+val TextSecondaryDark = Color(0xFFACB3BC)
+val BorderDark = Color(0xFF393D42)
 
 // Typography & Borders - Light Mode (High Contrast & Legible)
 val TextPrimaryLight = Color(0xFF0F172A) // Bold Charcoal Ink

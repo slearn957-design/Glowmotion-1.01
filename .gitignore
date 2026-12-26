@@ -17,3 +17,5 @@ local.properties
 .env
 debug.keystore
 /ai_models/
+/out/
+/astra/__pycache__/

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Glowmation</string>
+    <string name="app_name">Glowmotion</string>
     <string name="scrub_bar_step_prev_frame">Previous frame</string>
     <string name="scrub_bar_step_next_frame">Next frame</string>
     <string name="scrub_bar_empty_prompt">Tap to add video for frame scrubbing</string>

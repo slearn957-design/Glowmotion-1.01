@@ -40,6 +40,7 @@ public final class AstraTools implements Function1<Context, View> {
         button.setMinHeight(dp(c,46));
         button.setPadding(dp(c,8),dp(c,8),dp(c,8),dp(c,8));
         button.setFocusable(true);
+        button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         button.setAccessibilityDelegate(new View.AccessibilityDelegate(){
             @Override public void onInitializeAccessibilityNodeInfo(View v, android.view.accessibility.AccessibilityNodeInfo info){
                 super.onInitializeAccessibilityNodeInfo(v,info);
@@ -61,12 +62,13 @@ public final class AstraTools implements Function1<Context, View> {
         if(a==null) return row;
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0,dp(a,10),0,0);
+        row.setMinimumHeight(dp(a,56));
         row.setLayoutParams(new ViewGroup.LayoutParams(-1,-2));
         TextView preview=action(a,qualityLabel(),true);
         TextView gif=action(a,"Video to GIF",false);
-        row.addView(preview,new LinearLayout.LayoutParams(0,-1,1.15f));
+        row.addView(preview,new LinearLayout.LayoutParams(0,dp(a,46),1.15f));
         row.addView(new Space(context),new LinearLayout.LayoutParams(dp(a,8),1));
-        row.addView(gif,new LinearLayout.LayoutParams(0,-1,1f));
+        row.addView(gif,new LinearLayout.LayoutParams(0,dp(a,46),1f));
         preview.setOnClickListener(v -> {
             String[] items={"Detail  ·  Up to 1440p","Balanced  ·  Up to 1080p","Smooth  ·  Up to 720p"};
             new AlertDialog.Builder(a).setTitle("Canvas preview")

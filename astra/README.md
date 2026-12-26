@@ -6,8 +6,10 @@ The first ARM64 release, `gm-1.0.29-arm64.apk`, is the baseline. Its Git tag poi
 
 - Choose **Preview** on the home screen before opening a project. Detail allows up to 2560 × 1440, Balanced up to 1920 × 1080 and Smooth up to 1280 × 720. A low memory device can cap Detail. Actual detail depends on the media and decoder. Export resolution remains independent.
 - **Video to GIF** opens a file picker after you select a duration. It loops the first 3, 5, 10 or 15 seconds of a saved video at 12 fps. Save the result through Android's document picker. To include timeline effects, export the edited video first.
-- The preview frame cache accounts for bitmap memory. Paused scrubbing requests the exact playback position. Scrolling and ruler zoom share a size limit for long projects. A scroll caused by the player no longer pushes its rounded time back to the playhead when idle.
+- The preview frame cache accounts for bitmap memory. Paused scrubbing requests the exact playback position. Scrolling and ruler zoom share a size limit for long projects. Scroll updates from the player no longer push rounded timestamps back to the playhead when idle. Clip thumbnails reflect the source playback speed. Short clips use a two-dp minimum width with separate trim handles.
 - Imports copy to a temporary file before being committed. A project that reuses a local clip from another project gets an independent copy. The original sample MP4 could not be decoded. A new five-second silent sample replaces it.
+
+The bottom toolbar retains the existing action order and labels with larger icons and type. The default theme uses graphite surfaces and amber highlights. The glow setting is still available.
 
 ## Build and verify
 
