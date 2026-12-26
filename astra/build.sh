@@ -7,7 +7,7 @@ android="$ANDROID_HOME/platforms/android-36/android.jar"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p out "$tmp"/{compiled,java,tests}
-out="$PWD/out/Glowmotion Astra 1.2.apk"
+out="$PWD/out/Glowmotion Astra 1.3.apk"
 src="app/src/main/java/com/example/astra"
 download() {
     if [[ -n "${ASTRA_CACHE:-}" && -f "$ASTRA_CACHE/$1" ]]; then
@@ -22,7 +22,7 @@ download apktool.jar 'https://github.com/iBotPeaches/Apktool/releases/download/v
 download kotlin.jar 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.jar' 6558a3d233da56a20934b32159f9db5f86ed5816ef098f78a2c223dc6abb79dd
 download ffmpeg.aar 'https://repo.maven.apache.org/maven2/io/github/jamaismagic/ffmpeg/ffmpeg-kit-lts-16kb/6.1.7/ffmpeg-kit-lts-16kb-6.1.7.aar' 0cc58fb5fcda40b9820b1301767ebb1d65acce79f3bbe12571f9ab7059747156
 unzip -p "$tmp/ffmpeg.aar" classes.jar > "$tmp/ffmpeg.jar"
-javac --release 11 -d "$tmp/tests" "$src/PreviewPolicy.java" "$src/ProjectFiles.java" astra/Checks.java
+javac --release 11 -d "$tmp/tests" "$src/CanvasGeometry.java" "$src/PreviewPolicy.java" "$src/ProjectFiles.java" astra/Checks.java
 java -cp "$tmp/tests" com.example.astra.Checks
 javac --release 11 -cp "$android:$tmp/kotlin.jar:$tmp/ffmpeg.jar" -d "$tmp/compiled" "$src"/*.java
 jar cf "$tmp/changes.jar" -C "$tmp/compiled" .
@@ -44,7 +44,7 @@ fi
 "$bt/apksigner" verify --verbose --print-certs "$out"
 "$bt/zipalign" -c -P 16 4 "$out"
 "$bt/aapt" dump badging "$out" > "$tmp/badging"
-grep -F "name='com.aistudio.glowmation.astra3' versionCode='36'" "$tmp/badging"
+grep -F "name='com.aistudio.glowmation.astra4' versionCode='37'" "$tmp/badging"
 grep -F "native-code: 'arm64-v8a'" "$tmp/badging"
 if grep -Fxq 'application-debuggable' "$tmp/badging"; then echo 'Unexpected debuggable APK'; exit 1; fi
 python3 astra/verify.py "$tmp/first.apk" "$out"

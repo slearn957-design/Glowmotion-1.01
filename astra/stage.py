@@ -5,7 +5,7 @@ import sys, zipfile, struct
 
 BASE = "bf200efd89ae0fddddd560a6572dba73afc51a398b8ab7af7e4b5cfd8305ff10"
 OLD = "com.aistudio.glowmation.vzedrf"
-NEW = "com.aistudio.glowmation.astra3"
+NEW = "com.aistudio.glowmation.astra4"
 PARTS = {"classes.dex":"classes7.dex", **{f"classes{i}.dex":f"classes{i}.dex" for i in range(3,7)}}
 
 def exact(data, src, dst, count):
@@ -17,12 +17,12 @@ def manifest(buf):
     # Same-length UTF-16 values keep every string-pool offset intact.
     def u(s): return s.encode('utf-16le')
     buf = exact(buf,u(OLD),u(NEW),4)
-    buf = exact(buf,u("1.0.29"),u("1.0.36"),1)
+    buf = exact(buf,u("1.0.29"),u("1.0.37"),1)
     # The pinned manifest maps binary XML string 7 to android:debuggable.
     # Disable debugger attachment in the distributed standalone build.
     flag = struct.pack("<IIHBBI",7,0xffffffff,8,0,0x12,0xffffffff)
     buf = exact(buf,flag,flag[:-4]+bytes(4),1)
-    return exact(buf,struct.pack('<HBBI',8,0,16,29),struct.pack('<HBBI',8,0,16,36),1)
+    return exact(buf,struct.pack('<HBBI',8,0,16,29),struct.pack('<HBBI',8,0,16,37),1)
 
 def prepare(source, directory):
     if sha256(source.read_bytes()).hexdigest() != BASE:
@@ -45,6 +45,8 @@ def package(source,directory):
             if name.startswith("META-INF/") and name.upper().endswith((".SF",".MF",".RSA",".EC",".DSA")): continue
             payload = changes[name] if name in changes else base.read(info)
             out.writestr(name,payload,compress_type=info.compress_type)
+        portrait=Path(__file__).resolve().parent.parent/'app/src/main/assets/astra_portrait.jpg'
+        out.writestr('assets/astra_portrait.jpg',portrait.read_bytes(),compress_type=zipfile.ZIP_STORED)
         out.writestr('classes11.dex',(directory/'java/classes.dex').read_bytes(),compress_type=zipfile.ZIP_DEFLATED)
 
 if __name__ == '__main__':

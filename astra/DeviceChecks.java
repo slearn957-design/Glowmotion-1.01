@@ -23,6 +23,24 @@ public class DeviceChecks {
     }
     public static void main(String[] args)throws Exception{
         Class.forName("android.os.Looper").getMethod("prepareMainLooper").invoke(null);
+        Class<?> samples=Class.forName("com.example.astra.FilterSamples");
+        Method portrait=samples.getMethod("usePortrait",String.class);
+        Class<?> preset=Class.forName("com.example.utils.AdjustmentLookPreset");
+        int portraitCount=0;
+        for(int i=1;i<=8;i++){
+            Object look=preset.getField("CC"+i).get(null);
+            String key="cc:"+call(look,"getId");
+            if((boolean)portrait.invoke(null,key)) portraitCount++;
+            Object params=call(look,"getBaseParams");
+            close((float)call(params,"getBlur"),0);
+            float bloom=(float)call(params,"getBloom");
+            if(!(bloom>=0 && bloom<=20))throw new AssertionError(key+" bloom "+bloom);
+            if((float)call(params,"getRgbShift")>10) throw new AssertionError(key);
+            System.out.println(key+" bloom="+bloom+" radius="+call(params,"getGlowRadius"));
+        }
+        if(portraitCount!=4 || !(boolean)portrait.invoke(null,"lut:tokyo neon") ||
+           (boolean)portrait.invoke(null,"lut:vintage film")) throw new AssertionError("Sample mapping");
+        System.out.println("CC bloom and split limits, portrait and landscape routing passed");
         String ui="com.example.ui.screens.";
         for(String screen:new String[]{"EditorCanvasViewKt","ExportStudioViewKt","EditorToolSettingsViewsKt","VideoEditorState","EditorCanvasViewKt$EditorCanvasView$2$3$5$1$1","VideoEditorState$triggerMotionTracking$1$3$1"})
             Class.forName(ui+screen,false,DeviceChecks.class.getClassLoader()).getDeclaredMethods();

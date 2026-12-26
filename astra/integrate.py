@@ -24,10 +24,10 @@ def add(path,body):
     with path.open('a') as out: out.write('\n'+body.strip()+'\n')
 
 main=app/'MainActivity.smali'
-change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra3')
-change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x24')
-change(app/'BuildConfig.smali','1.0.29','1.0.36')
-change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.36 (36) [Astra 1.2]')
+change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra4')
+change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x25')
+change(app/'BuildConfig.smali','1.0.29','1.0.37')
+change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.37 (37) [Astra 1.3]')
 supercall='invoke-super {p0, p1}, Landroidx/activity/ComponentActivity;->onCreate(Landroid/os/Bundle;)V'
 change(main,supercall,supercall+'\n    invoke-static {p0}, '+preview+'->init(Landroid/content/Context;)V')
 add(main,"""
@@ -256,7 +256,7 @@ for one,two,registers in [('v1','v2','v1, v2, v5, v3, v5'),('v1','v6','v1, v6, v
     change(persistence,'invoke-static {'+registers+'}, Lkotlin/io/FilesKt;->writeText$default(Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;ILjava/lang/Object;)V',
            'invoke-static {'+one+', '+two+'}, '+project+'->writeOrThrow(Ljava/io/File;Ljava/lang/String;)V')
 
-# Astra 1.2. Cancel restores just the target clip's cutout properties, including
+# Astra 1.3. Cancel restores just the target clip's cutout properties, including
 # the prior mask, even when the user changed tracks during a background bake.
 video=ui/'VideoEditorState.smali'
 obj='Ljava/lang/Object;'
@@ -541,3 +541,82 @@ for branch,marker in [('ce','0x6293136d'),('165','-0x13d9ed2c')]:
     :astraFrame_{branch}
     const v0, {marker}''')
 
+
+# Record the actual untransformed pixel box used by the media. During a
+# Compose recomposition the metadata cache may already have been evicted,
+# while the layer still has its remembered aspect. Never size its handles
+# from a second, independently resolved 9:16 fallback.
+geo='Lcom/example/astra/CanvasGeometry;'
+clip='Lcom/example/ui/screens/TimelineClip;'
+owner='Lcom/example/ui/screens/EditorCanvasViewKt;'
+change(canvas,'.locals 280\n','.locals 283\n')
+for marker,c,w,h in [(r'.local v37, "ovBoxHpx\\166":F',16,36,37),
+                     (r'.local v47, "boxHpx\\26":F',9,37,47)]:
+    change(canvas,marker,marker+f'''
+    move-object/16 v280, v{c}
+    move/16 v281, v{w}
+    move/16 v282, v{h}
+    invoke-static/range {{v280 .. v282}}, {owner}->astraBox({clip}FF)V''')
+add(canvas,f'''
+.method private static astraBox({clip}FF)V
+    .locals 1
+    invoke-virtual {{p0}}, {clip}->getId()Ljava/lang/String;
+    move-result-object v0
+    invoke-static {{v0,p1,p2}}, {geo}->layout(Ljava/lang/String;FF)V
+    return-void
+.end method''')
+for name in ('LayerCornerZoomOverlay-IMdS06A','LayerCropInteractiveOverlay--9UV06g'):
+    src=canvas.read_text()
+    a=src.index('.method public static final '+name+'(')
+    b=src.index('.end method',a)
+    code=src[a:b]
+    for p,label in [(2,'clipId'),(5,'layerWidthPx'),(6,'layerHeightPx')]:
+        assert f'.param p{p}, "{label}"' in code
+    loc=code.index('.end annotation\n')+len('.end annotation\n')
+    change(canvas,code,code[:loc]+f'''
+    move-object/from16 v0, p2
+    move/from16 v1, p5
+    invoke-static {{v0,v1}}, {geo}->width(Ljava/lang/String;F)F
+    move-result v1
+    move/from16 v2, p6
+    invoke-static {{v0,v2}}, {geo}->height(Ljava/lang/String;F)F
+    move-result v2
+    move/16 p5, v1
+    move/16 p6, v2
+'''+code[loc:])
+change(main,supercall,supercall+'\n    invoke-static {}, '+geo+'->reset()V')
+
+# Choose a reference before the original filter pass. No effect on project media.
+for kind,base,ctx,instance,key in [('CcPreset',0,2,'p0',3),('LutFilter',1,3,'v0',4)]:
+    klass=f'FilterPreviewThumbnails$get{kind}Thumbnail$4'
+    path=utils/(klass+'.smali')
+    anchor=f'''invoke-static {{v{base}, v{ctx}}}, Lcom/example/utils/FilterPreviewThumbnails;->access$loadBaseThumbnail(Lcom/example/utils/FilterPreviewThumbnails;Landroid/content/Context;)Landroid/graphics/Bitmap;
+
+    move-result-object v{base}'''
+    change(path,anchor,anchor+f'''
+    iget-object v{key}, {instance}, Lcom/example/utils/{klass};->$key:Ljava/lang/String;
+    invoke-static {{v{base},v{ctx},v{key}}}, Lcom/example/astra/FilterSamples;->pick(Landroid/graphics/Bitmap;Landroid/content/Context;Ljava/lang/String;)Landroid/graphics/Bitmap;
+    move-result-object v{base}''')
+
+# Rebalance just the eight built-in CC looks. The original glow and detail
+# controls, custom presets and saved adjustments keep their full range.
+import struct
+looks=utils/'AdjustmentLookPreset.smali'
+txt=looks.read_text()
+sites=list(re.finditer(r'    invoke-direct/range \{v(\d+) \.\. v\d+\}, Lcom/example/utils/ColorAdjustParams;-><init>\(F{21}L',txt))
+assert len(sites)==9
+# sharpen, clarity, HDR, bloom, RGB split, radius
+values=[(30,9,32,9,0,14),(27,8,30,12,10,15),(26,9,27,9,8,14),
+        (34,12,39,13,0,18),(20,3,16,19,0,22),(34,10,38,8,0,12),
+        (36,14,42,10,0,16),(20,4,18,20,0,24)]
+for i in reversed(range(8)):
+    pos=sites[i].start()
+    assert f'"CC{i+1}"' in txt[pos:sites[i+1].start()]
+    base=int(sites[i][1])
+    ops=[]
+    for offset,val in zip((8,9,12,13,15,20),values[i]):
+        bits=struct.unpack('<I',struct.pack('<f',val))[0]
+        ops.append(f'    const v{base+offset}, 0x{bits:x}')
+    txt=txt[:pos]+'\n'.join(ops)+'\n'+txt[pos:]
+looks.write_text(txt)
+print("Applied shared layer geometry, portrait samples and eight CC looks.")

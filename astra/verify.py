@@ -23,6 +23,10 @@ with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2]) as b
                 assert b'Canvas preview' in built.read('classes11.dex')
         elif path not in ['AndroidManifest.xml','resources.arsc','assets/starter_video.mp4'] and not path.startswith('META-INF/'):
             assert original.read(path)==built.read(path),path
+    assert built.read('assets/astra_portrait.jpg')==(Path(__file__).resolve().parent.parent/'app/src/main/assets/astra_portrait.jpg').read_bytes()
+    assert built.read('assets/astra_portrait.jpg').startswith(bytes.fromhex('ffd8ff'))
+    assert b'astraBox' in built.read('classes4.dex')
+    assert b'Lcom/example/astra/FilterSamples;' in built.read('classes6.dex')
     assert b'moov' in built.read('assets/starter_video.mp4')[:1024]
     assert b'Lcom/example/astra/AstraTools;' in class_names(built.read('classes11.dex'))
     print('All five app class inventories, untouched code, model assets, native libraries, control markers and ZIP integrity passed.')

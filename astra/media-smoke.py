@@ -4,7 +4,7 @@ from smoke import adb, shell, inspect, tap, editor, pkg, out
 
 def load_clip():
     path="/sdcard/Download/AstraPreview.mp4"
-    print(adb("push","app/src/main/assets/starter_video.mp4",path))
+    print(adb("push","astra/tall-test.mp4",path))
     shell("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+path)
     time.sleep(2)
     tap(editor,'^Add Media$|^Add Video$')
@@ -52,6 +52,33 @@ try:
     assert any("Current frame" in n.get("text","") for n in png)
     assert not any(n.get("text")=="FPS" for n in png)
     print("FPS 24 selection and PNG format switch passed.")
+    tap(png,"^Back$")
+    selected=inspect("clip-after-export")
+    tap(selected,"^To Overlay$")
+    pip=inspect("pip-portrait")
+    tap(pip,"^Crop$")
+    crop=inspect("crop-free")
+    tap(crop,"^1:1$")
+    box=inspect("crop-square")
+    tap(box,"^Apply$")
+    after=inspect("pip-applied")
+    assert any("OVERLAY" in n.get("text","").upper() for n in after)
+    print("Tall 9:20 video converted to PIP, 1:1 crop selected and applied.",flush=True)
+    tap(after,"^To Main$")
+    main=inspect("converted")
+    # A touch on the empty area of the editor canvas deselects the layer.
+    w,h=map(int,re.findall(r'\d+',shell("wm","size"))[-2:])
+    shell("input","tap",str(w//2),str(int(h*.164)))
+    choices=inspect("toolbar")
+    for i in range(4):
+        if any(n.get("text")=="Filter" for n in choices): break
+        shell("input","swipe",str(int(.88*w)),str(int(.934*h)),str(int(.18*w)),str(int(.934*h)),"440")
+        choices=inspect("toolbar-"+str(i))
+    tap(choices,"^Filter$")
+    filters=inspect("filter-preview")
+    tap(filters,r"^CC\s*4$|^ROS. HDR$|^DARK$")
+    inspect("filter-active")
+    print("Filter tray opened and CC 4 selected on the video.",flush=True)
 finally:
     logs=adb("logcat","-d","-b","crash",check=False).decode(errors="replace")
     print(logs[-2600:])

@@ -1,6 +1,6 @@
 """Fresh emulator only. Check Astra without touching an existing project."""
 import re, time, subprocess, pathlib, xml.etree.ElementTree as ET
-pkg="com.aistudio.glowmation.astra3"
+pkg="com.aistudio.glowmation.astra4"
 out=pathlib.Path("smoke")
 out.mkdir(exist_ok=True)
 
@@ -31,7 +31,7 @@ def tap(nodes, label):
     raise AssertionError("Control missing: "+label)
 
 print("Device ABIs",shell("getprop","ro.product.cpu.abilist"),flush=True)
-install=adb("install","-r","out/Glowmotion Astra 1.2.apk",check=False).decode()
+install=adb("install","-r","out/Glowmotion Astra 1.3.apk",check=False).decode()
 print(install,flush=True)
 assert "Success" in install
 shell("settings","put","secure","immersive_mode_confirmations","confirmed")

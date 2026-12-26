@@ -1,4 +1,10 @@
-# Glowmotion Astra 1.2
+# Glowmotion Astra 1.3
+
+## Filters and cropping
+
+Crop controls and the selection border use the same pre-transform pixel dimensions as the media. A missing aspect-cache entry no longer forces a different crop box on tall videos. Four CC looks and five LUTs use a new original portrait. The rest keep the landscape photograph. The eight CC defaults use gentler highlight bloom, a smaller glow radius and less edge enhancement. CC 2 and CC 3 have reduced RGB separation. Custom controls and existing saved values are unchanged.
+
+## Camera from 1.2
 
 Camera preview build. Open XYZ & jump to scrub with the playhead or tap the two key lanes. Scroll the clip strip to select each PIP. Yaw turns the view around the vertical axis. The view uses flat billboard layers and their centers for visibility. Layer order is still the editor stacking order. The main timeline keeps the original combined camera entry. Android tests run independently of prerelease packaging.
 
@@ -25,4 +31,4 @@ The bottom toolbar retains the existing action order and labels with larger icon
 
 Run `bash astra/build.sh` from the repository with JDK 21, Android platform 36 and build tools 36.0.0, Python 3, curl, OpenSSL and unzip. Downloads are pinned by digest. The script runs policy and storage checks, builds and signs the APK, verifies its signature, ZIP data, alignment, DEX integrity, original classes, control identifiers and media assets. The workflow also runs an Android 15 emulator smoke test. The historical Gradle module alone does not reproduce the Astra edition.
 
-The standalone development build uses application ID `com.aistudio.glowmation.astra3`, version code 36, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.
+The standalone development build uses application ID `com.aistudio.glowmation.astra4`, version code 37, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.

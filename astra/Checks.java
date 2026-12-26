@@ -11,6 +11,24 @@ public class Checks {
         ++tests;
     }
     public static void main(String[] args) throws Exception {
+        // A screen recording at 9:20 cannot reuse a 9:16 selection rectangle.
+        CanvasGeometry.layout("tall",324,720);
+        CanvasGeometry.layout("wide",520,292.45f);
+        check(CanvasGeometry.height("tall",576)==720);
+        check(CanvasGeometry.width("tall",324)==324);
+        check(CanvasGeometry.height("wide",900)==292);
+        check(CanvasGeometry.width("other",140)==140);
+        for(float zoom:new float[]{.5f,1f,1.34f,2f,3f})
+            for(float pct:new float[]{0,.13f,.84f,1}) {
+                float handle=570+(pct-.5f)*CanvasGeometry.height("tall",576)*zoom;
+                float clip=570+(pct*720-360)*zoom;
+                check(Math.abs(handle-clip)<.01f);
+            }
+        CanvasGeometry.layout("tall",900,700);
+        check(CanvasGeometry.height("tall",10)==700);
+        CanvasGeometry.reset();
+        check(CanvasGeometry.height("tall",200)==200);
+
         check(PreviewPolicy.level(0,true)==1);
         check(PreviewPolicy.level(2,true)==2);
         check(PreviewPolicy.level(0,false)==0);
