@@ -80,11 +80,11 @@ public final class Studio implements Function1<Context,View> {
     static int dp(Context c,int v){return Math.round(c.getResources().getDisplayMetrics().density*v);}
     static TextView button(Context c,String text){
         TextView b=new TextView(c);
-        b.setText(text);b.setTextColor(0xffffbe5d);b.setTextSize(14);b.setGravity(Gravity.CENTER);
+        b.setText(text);b.setTextColor(Shots.accent());b.setTextSize(14);b.setGravity(Gravity.CENTER);
         b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         b.setPadding(dp(c,8),0,dp(c,8),0);
         b.setMinHeight(dp(c,46));b.setFocusable(true);
-        GradientDrawable bg=new GradientDrawable();bg.setColor(0xff23262a);bg.setCornerRadius(dp(c,9));
+        GradientDrawable bg=new GradientDrawable();bg.setColor(Shots.background());bg.setStroke(dp(c,1),Shots.accent());bg.setCornerRadius(dp(c,9));
         b.setBackground(bg);return b;
     }
     private static final String[][] choices={
@@ -128,7 +128,7 @@ public final class Studio implements Function1<Context,View> {
         LinearLayout rows=new LinearLayout(c);rows.setOrientation(LinearLayout.VERTICAL);
         rows.setLayoutParams(new ViewGroup.LayoutParams(-1,-2));
         TextView[] values=new TextView[4];
-        TextView hint=new TextView(c);hint.setTextColor(0xffbdc2c9);hint.setTextSize(12);
+        TextView hint=new TextView(c);hint.setTextColor(Shots.ink());hint.setTextSize(12);
         Runnable refresh=()->{
             int format=selected(3);
             for(int i=0;i<4;i++){
@@ -145,7 +145,7 @@ public final class Studio implements Function1<Context,View> {
         for(int i=0;i<4;i++){
             final int row=i;
             LinearLayout line=new LinearLayout(c);line.setGravity(Gravity.CENTER_VERTICAL);
-            TextView key=new TextView(c);key.setText(labels[i]);key.setTextColor(0xffe9ebef);key.setTextSize(15);
+            TextView key=new TextView(c);key.setText(labels[i]);key.setTextColor(Shots.ink());key.setTextSize(15);
             line.addView(key,new LinearLayout.LayoutParams(0,-2,1));
             values[i]=button(c,"");line.addView(values[i],new LinearLayout.LayoutParams(-2,dp(c,46)));
             line.setPadding(0,dp(c,3),0,dp(c,3));

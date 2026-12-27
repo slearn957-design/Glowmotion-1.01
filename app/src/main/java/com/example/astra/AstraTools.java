@@ -36,7 +36,7 @@ public final class AstraTools implements Function1<Context, View> {
         button.setTextSize(13);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setGravity(Gravity.CENTER);
-        button.setTextColor(accent?0xffffc868:0xfff2f4f6);
+        button.setTextColor(accent?Shots.accent():Shots.ink());
         button.setMinHeight(dp(c,46));
         button.setPadding(dp(c,8),dp(c,8),dp(c,8),dp(c,8));
         button.setFocusable(true);
@@ -49,8 +49,8 @@ public final class AstraTools implements Function1<Context, View> {
         });
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(c,9));
-        shape.setColor(0xff242629);
-        shape.setStroke(dp(c,1),0xff393b3e);
+        shape.setColor(Shots.background());
+        shape.setStroke(dp(c,1),accent?Shots.accent():Shots.blue());
         button.setBackground(new android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(0x30ffffff),shape,null));
         return button;

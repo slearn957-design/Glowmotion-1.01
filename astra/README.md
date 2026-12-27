@@ -1,5 +1,15 @@
 # Glowmotion Astra 1.4
 
+## Build 43
+
+With nothing selected, tap **Camera** or **Null** on the bottom bar. Each tap adds one timed strip. Tap its row to select it. **Trim** accepts start and end times in seconds and includes **Split** at the playhead. Drag either edge for a quick trim. **Duplicate** starts at the end of the selected strip. Camera shots cannot overlap. A cut belongs to the incoming camera.
+
+**Move** shows the playhead and frame arrows. Use **+ Key** or move an axis to set a key. Tap an axis label to enter an exact value. The camera starts at Z = −5 and looks toward the plane at Z = 0. Place photos at Z = 1 and Z = 10, move the camera to Z = 5, and turn Horizontal from 0° to 180° to see the rear plane. Photos face the viewer on both sides. Vertical rotates up and down. Use **Apply** to save or **Cancel** to restore the previous keys.
+
+Select a Null and open **Layers** to link video, image or text clips. Several Nulls can play together. A clip already assigned during that interval is disabled. A split keeps the assignment on both sides of its cut. 3D layers use per-project storage separate from ordinary media history. The system appearance controls the black and white surfaces.
+
+Build 43 has a separate application ID. Keep B42 installed for its projects. Build with `bash astra/build.sh`. The workflow checks the signed APK and tests the actual MP4 compositor with two timed objects before publishing. At 120 FPS the compositor samples the project every 1/120 second. Source video with a lower frame rate can repeat frames.
+
 ## Build 40
 
 Open **Null Camera**. Use **+ Camera** or **+ Null** to add only that kind of layer. **XYZ & jump** opens the dock with the original pair on a new project. The dock uses the measured space below the preview. Each saved layer has a separate row in the editor. Tap a row to edit it.

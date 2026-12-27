@@ -110,6 +110,12 @@ public class DeviceChecks {
             Object t=call(s,"computeMainTransforms","clip1");
             close((float)call(t,"getScale"),tc[1]);close((float)call(t,"getX"),10*tc[1]);
         }
+        call(s,"setCurrentTimeSecs",1f);
+        Object tx=clip(false);
+        Object textPose=call(s,"computeTextTransforms",tx);
+        close((float)call(textPose,"getX"),((float)call(tx,"getPosX")+10f)*2);
+        close((float)call(textPose,"getScale"),(float)call(tx,"getScale")*2);
+        System.out.println("Grouped text follows the camera and selected parent");
         Method plane=rig.getDeclaredMethod("plane",String.class);plane.setAccessible(true);
         Map depth=(Map)plane.invoke(project,"clip1");
         depth.put(0,key.newInstance(new float[]{0,0,1.25f,0,0},false));
@@ -130,6 +136,22 @@ public class DeviceChecks {
         close((float)projection.invoke(null,"reopened",1.7f,"other",2,1f,true),1f);
         close((float)projection.invoke(null,"reopened",1.7f,"clip1",0,0f,true),10f);
         System.out.println("Camera cuts, exclusive grouped transforms, depth, jump and reopen passed");
+        // Guard against falling through to the media delete callback.
+        Object sheet=Class.forName(ui+"VideoEditorState").getConstructor().newInstance();
+        call(sheet,"setProjectId","commands");
+        call(sheet,"setMainClips",Collections.singletonList(clip(false)));
+        call(sheet,"setSelectedTrackType","main");call(sheet,"setSelectedClipId","clip1");
+        Class<?> tools=Class.forName("com.example.astra.Shots");
+        Method dispatch=tools.getMethod("action",Class.forName("com.example.astra.CameraKeys$Editor"),String.class);
+        dispatch.invoke(null,sheet,"Camera");
+        if(call(sheet,"getSelectedClipId")!=null)throw new AssertionError("Media still selected");
+        call(sheet,"setCurrentTimeSecs",.5f);
+        call(sheet,"performSplit");
+        if(((List<?>)list.get(load.invoke(null,"commands"))).size()!=2)throw new AssertionError("Scissors");
+        call(sheet,"performDelete");
+        if(((List<?>)call(sheet,"getMainClips")).size()!=1||((List<?>)list.get(load.invoke(null,"commands"))).size()!=1)
+            throw new AssertionError("Media affected by camera delete");
+        System.out.println("Ruler split and delete preserve media");
         // Exercise the actual player state and compiled calls in the signed DEX.
         Object camera=Class.forName(ui+"VideoEditorState").getConstructor().newInstance();
         call(camera,"setProjectId","manual-keys");

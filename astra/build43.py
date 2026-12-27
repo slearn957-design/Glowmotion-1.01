@@ -96,7 +96,7 @@ for path in [theme/'ColorKt.smali',theme/'ThemeConfigKt.smali']:
 for name in ('EditorBottomBar','EditorTopBar','EditorScreen','EditorTimelineSequencer','TimelineTrackViews','HomeScreen','EditorToolSettingsViews','MainAppScreen','ExportStudioView','AdjustmentPanelView'):
     path=ui/(name+'Kt.smali')
     s=path.read_text()
-    s=re.sub(r'    const-wide (v\d+), 0xff(101113|1b1d20|202226|17191c|121315|1b1c1f|181a1d|1a1c1f)L',lambda m:'    invoke-static {}, '+shots+'->surface()J\n    move-result-wide '+m[1],s)
+    s=re.sub(r'    const-wide (v\d+), 0xff(101113|1b1d20|202226|17191c|121315|1b1c1f|181a1d|1a1c1f|26263a|232528|25272b)L',lambda m:'    invoke-static {}, '+shots+'->surface()J\n    move-result-wide '+m[1],s)
     path.write_text(s)
 print('B43 editor, time bounds, system palette and MP4/WebM rates integrated')
 # The ruler's scissors, trash and key buttons must resolve the selected shot
@@ -138,3 +138,77 @@ s=s[:b]+s[b:].replace('    if-eqz v12, :cond_2',"""    if-nez v12, :key_has_id
     goto :cond_1
     :key_has_id""",1)
 exp.write_text(s)
+# Editor and home may initialize their theme state separately. Resolve both
+# from the current Activity configuration (night mode follows Android).
+s=st.read_text()
+a=s.index('.method public final isDarkTheme()Z')
+b=s.index('.end method',a)
+s=s[:a]+""".method public final isDarkTheme()Z
+    .locals 1
+    invoke-static {}, Lcom/example/astra/Shots;->dark()Z
+    move-result v0
+    return v0
+"""+s[b:]
+# Text also uses per-object depth/parent and the same camera at preview/export.
+tv='Lcom/example/ui/screens/TransformValues;'
+tc='Lcom/example/ui/screens/TimelineClip;'
+a=s.index('.method public final computeTextTransforms(')
+b=s.index('.end method',a)
+part,n=re.subn(r'    return-object (v\d+)',lambda m:f"""    invoke-static {{p0,p1,{m[1]}}}, {state}->astraTextPose({state}{tc}{tv}){tv}
+    move-result-object {m[1]}
+    return-object {m[1]}""",s[a:b])
+assert n==3
+s=s[:a]+part+s[b:]
+s+=f"""
+.method private static astraTextPose({state}{tc}{tv}){tv}
+    .locals 8
+    invoke-virtual {{p0}}, {state}->astraObserve()V
+    invoke-virtual {{p0}}, {state}->getHasNullLayer()Z
+    move-result v0
+    if-nez v0, :transform
+    return-object p2
+    :transform
+    invoke-virtual {{p1}}, {tc}->getId()Ljava/lang/String;
+    move-result-object v0
+    invoke-static {{p0,v0}}, {state}->astramainZoom({state}Ljava/lang/String;)F
+    move-result v1
+"""
+for idx,(prop,offset) in enumerate([('X','PanX'),('Y','PanY'),('Scale',''),('Rotation','Rotation'),('Opacity','')],3):
+    s+=f"""    invoke-virtual {{p2}}, {tv}->get{prop}()F
+    move-result v{idx}
+"""
+    if offset:
+        s+=f"""    invoke-static {{p0,v0}}, {state}->astramain{offset}({state}Ljava/lang/String;)F
+    move-result v2
+    add-float/2addr v{idx}, v2
+"""
+    if idx<6:s+=f'    mul-float/2addr v{idx}, v1\n'
+s+=f"""    new-instance v2, {tv}
+    invoke-direct/range {{v2 .. v7}}, {tv}-><init>(FFFFF)V
+    return-object v2
+.end method
+"""
+st.write_text(s)
+s=exp.read_text()
+a=s.index('    if-eqz v0, :cond_6',s.index('->astralayerEnabled('))
+b=s.index('    :cond_5\n',a)
+assert '"text"' in s[a:b]
+exp.write_text(s[:a]+'    if-eqz v0, :cond_6\n'+s[b:])
+# Keep the existing toolbar layout and accessibility labels, with distinct icons.
+s=bar.read_text()
+i=s.index('    const-string v0, "toolName"',s.index('.method public static final getBottomToolIcon('))
+icons=''
+for label,icon in [('Camera','Videocam'),('Null','CenterFocusStrong')]:
+    icons+=f"""    const-string v0, "{label}"
+    invoke-virtual {{v0,p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v1
+    if-eqz v1, :skip_{icon}
+    sget-object v0, Landroidx/compose/material/icons/Icons;->INSTANCE:Landroidx/compose/material/icons/Icons;
+    invoke-virtual {{v0}}, Landroidx/compose/material/icons/Icons;->getDefault()Landroidx/compose/material/icons/Icons$Filled;
+    move-result-object v0
+    invoke-static {{v0}}, Landroidx/compose/material/icons/filled/{icon}Kt;->get{icon}(Landroidx/compose/material/icons/Icons$Filled;)Landroidx/compose/ui/graphics/vector/ImageVector;
+    move-result-object v0
+    return-object v0
+    :skip_{icon}
+"""
+bar.write_text(s[:i]+icons+s[i:])

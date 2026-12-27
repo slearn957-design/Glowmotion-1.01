@@ -120,20 +120,40 @@ public final class DepthRow implements Function1<Context, View> {
                 }
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                     if (!fromUser || rig == null || clipId == null) return;
-                    int depth = progress + MIN_Z;
-                    synchronized (rig) {
-                        Rig.Track track = rig.plane(clipId);
-                        float[] pose = track.pose(time);
-                        Rig.Key key = track.get(time);
-                        drafts.computeIfAbsent(editor, ignored -> new Draft(projectId, rig))
-                              .remember(clipId, time, key);
-                        pose[2] = depth / 100f;
-                        track.put(time, new Rig.Key(pose, key != null && key.jump));
-                    }
-                    display(depth);
-                    Studio.get(editor, "astraRefresh");
+                    setDepth(progress+MIN_Z);
                 }
             });
+            value.setOnClickListener(v -> {
+                android.app.Activity a=Studio.foreground();
+                if(a==null||rig==null||clipId==null)return;
+                android.widget.EditText field=new android.widget.EditText(a);
+                field.setInputType(0x3002);
+                field.setTextColor(Shots.ink());
+                field.setText(value.getText());field.selectAll();
+                Shots.dialog(a).setTitle("Z Position").setView(field)
+                    .setNegativeButton("Cancel",null).setPositiveButton("Apply",(d,w)->{
+                        try {
+                            float z=Float.parseFloat(field.getText().toString().replace(',','.'));
+                            int depth=Math.round(z*100);
+                            if(!Float.isFinite(z)||depth<MIN_Z||depth>MAX_Z)throw new NumberFormatException();
+                            slider.setProgress(depth-MIN_Z);setDepth(depth);
+                        } catch(NumberFormatException invalid){Shots.warn("Enter Z from −4.5 to 15");}
+                    }).show();
+            });
+        }
+
+        private void setDepth(int depth){
+            synchronized (rig) {
+                Rig.Track track = rig.plane(clipId);
+                float[] pose = track.pose(time);
+                Rig.Key key = track.get(time);
+                drafts.computeIfAbsent(editor, ignored -> new Draft(projectId, rig))
+                      .remember(clipId, time, key);
+                pose[2] = depth / 100f;
+                track.put(time, new Rig.Key(pose, key != null && key.jump));
+            }
+            display(depth);
+            Studio.get(editor, "astraRefresh");
         }
 
         @Override
