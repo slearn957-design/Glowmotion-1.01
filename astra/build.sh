@@ -9,6 +9,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p out "$tmp"/{compiled,java,tests}
 out="$PWD/out/Glowmotion Astra 1.4.apk"
 src="app/src/main/java/com/example/astra"
+
 download() {
     if [[ -n "${ASTRA_CACHE:-}" && -f "$ASTRA_CACHE/$1" ]]; then
         cp "$ASTRA_CACHE/$1" "$tmp/$1"
@@ -17,40 +18,75 @@ download() {
     fi
     echo "$3  $tmp/$1" | sha256sum --check
 }
-# The gm-1.0 release may be unavailable. Only fall back on a failed
-# download. A bad digest must fail the build, even when a fallback exists.
-source_apk="$tmp/first.apk"
-if [[ -n "${ASTRA_CACHE:-}" && -f "$ASTRA_CACHE/first.apk" ]]; then
-    cp "$ASTRA_CACHE/first.apk" "$source_apk"
-elif [[ -n "${ASTRA_CACHE:-}" && -f "$ASTRA_CACHE/astra-1.3.apk" ]] ||
-     ! curl --fail --silent --show-error --location --retry 3 \
-       'https://github.com/slearn957-design/Glowmotion-1.01/releases/download/gm-1.0/gm-1.0.29-arm64.apk' --output "$source_apk"; then
-    echo "Using the pinned Astra 1.3 release to recover the editor sources"
-    download astra-1.3.apk 'https://github.com/slearn957-design/Glowmotion-1.01/releases/download/astra-1.3/Glowmotion.Astra.1.3.apk' 771ce0e557bccc3029b1bca80e9e3a809c93bc67a42c510c1e753d2599be4ec4
-    source_apk="$tmp/astra-1.3.apk"
-fi
+
+# Pinned Glowmotion Astra 1.4 Build 40 base APK (keeps all playback & media improvements intact).
+download astra-1.4-b40.apk \
+    'https://github.com/slearn957-design/Glowmotion-1.01/releases/download/astra-1.4-b40/Glowmotion.Astra.1.4.apk' \
+    d50dadd9e473faaacb06b4d6af3721f5fa4483af386e4ce5c55e9c1aeda691b0
+source_apk="$tmp/astra-1.4-b40.apk"
+
 download apktool.jar 'https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar' 66cf4524a4a45a7f56567d08b2c9b6ec237bcdd78cee69fd4a59c8a0243aeafa
 download kotlin.jar 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.jar' 6558a3d233da56a20934b32159f9db5f86ed5816ef098f78a2c223dc6abb79dd
 download ffmpeg.aar 'https://repo.maven.apache.org/maven2/io/github/jamaismagic/ffmpeg/ffmpeg-kit-lts-16kb/6.1.7/ffmpeg-kit-lts-16kb-6.1.7.aar' 0cc58fb5fcda40b9820b1301767ebb1d65acce79f3bbe12571f9ab7059747156
 unzip -p "$tmp/ffmpeg.aar" classes.jar > "$tmp/ffmpeg.jar"
+
+# Compile & run unit verification suites
 javac --release 11 -d "$tmp/tests" "$src/CanvasGeometry.java" "$src/PreviewPolicy.java" "$src/ProjectFiles.java" astra/Checks.java "$src/CameraKeys.java" astra/CameraChecks.java
 java -cp "$tmp/tests" com.example.astra.Checks
 java -cp "$tmp/tests" com.example.astra.CameraChecks
 javac --release 11 -cp "$android:$tmp/kotlin.jar:$tmp/ffmpeg.jar" -d "$tmp/compiled" "$src"/*.java
 javac --release 11 -cp "$tmp/compiled:$android:$tmp/kotlin.jar" -d "$tmp/tests" astra/LayerChecks.java
 java -cp "$tmp/tests:$tmp/compiled:$android:$tmp/kotlin.jar" com.example.astra.LayerChecks
+
+# Build updated classes11.dex
 jar cf "$tmp/changes.jar" -C "$tmp/compiled" .
 "$bt/d8" --release --min-api 24 --lib "$android" --classpath "$tmp/kotlin.jar" --classpath "$tmp/ffmpeg.jar" --output "$tmp/java" "$tmp/changes.jar"
-python3 astra/stage.py prepare "$source_apk" "$tmp"
-java -Xmx2g -jar "$tmp/apktool.jar" d -r -f -p "$tmp/framework" -o "$tmp/editor" "$tmp/editor.apk"
-if [[ "$source_apk" == "$tmp/astra-1.3.apk" ]]; then
-    python3 astra/recover.py "$tmp/editor"
-fi
-python3 astra/integrate.py "$tmp/editor"
+
+# Decode only classes6.dex (ColorAdjustmentEngine) and classes7.dex (BuildConfig / GlowmotionApplication) from Build 40
+python3 - "$source_apk" "$tmp" <<'PY'
+import sys, zipfile
+from pathlib import Path
+src, tmp = Path(sys.argv[1]), Path(sys.argv[2])
+with zipfile.ZipFile(src) as z, zipfile.ZipFile(tmp / "patch_in.apk", "w") as out:
+    out.writestr("classes.dex", z.read("classes7.dex"))
+    out.writestr("classes6.dex", z.read("classes6.dex"))
+PY
+
+java -Xmx2g -jar "$tmp/apktool.jar" d -r -f -p "$tmp/framework" -o "$tmp/editor" "$tmp/patch_in.apk"
+python3 astra/build41.py "$tmp/editor"
 java -Xmx2300m -jar "$tmp/apktool.jar" b -p "$tmp/framework" -o "$tmp/rebuilt.apk" "$tmp/editor"
-python3 astra/stage.py package "$source_apk" "$tmp"
+
+# Repack full Android 15 ARM64 APK preserving all native libs, models, and assets
+python3 - "$source_apk" "$tmp" <<'PY'
+import sys, zipfile
+from pathlib import Path
+sys.path.insert(0, str(Path("astra").resolve()))
+import build41
+src, tmp = Path(sys.argv[1]), Path(sys.argv[2])
+with zipfile.ZipFile(src) as base, zipfile.ZipFile(tmp / "rebuilt.apk") as code, zipfile.ZipFile(tmp / "unsigned.apk", "w", compresslevel=6) as out:
+    replacements = {
+        "classes7.dex": code.read("classes.dex"),
+        "classes6.dex": code.read("classes6.dex"),
+        "classes11.dex": (tmp / "java/classes.dex").read_bytes(),
+        "AndroidManifest.xml": build41.patch_manifest(base.read("AndroidManifest.xml")),
+    }
+    for info in base.infolist():
+        name = info.filename
+        if name.startswith("META-INF/") and name.upper().endswith((".SF", ".MF", ".RSA", ".EC", ".DSA")):
+            continue
+        payload = replacements[name] if name in replacements else base.read(info)
+        new_info = zipfile.ZipInfo(name, date_time=info.date_time)
+        new_info.external_attr = info.external_attr
+        new_info.create_system = info.create_system
+        new_info.flag_bits = info.flag_bits & ~0x08
+        if name == "resources.arsc" or name.endswith(".so"):
+            new_info.compress_type = zipfile.ZIP_STORED
+        else:
+            new_info.compress_type = info.compress_type
+        out.writestr(new_info, payload)
+PY
+
 "$bt/zipalign" -P 16 -f 4 "$tmp/unsigned.apk" "$tmp/aligned.apk"
-# Local builds can supply a private keystore. The standalone CI edition uses a disposable development key.
 if [[ -z "${ASTRA_KEYSTORE:-}" ]]; then
     export ASTRA_KEYSTORE="$tmp/astra.jks" ASTRA_ALIAS=astra
     ASTRA_PASSWORD=$(openssl rand -hex 24)
@@ -61,7 +97,7 @@ fi
 "$bt/apksigner" verify --verbose --print-certs "$out"
 "$bt/zipalign" -c -P 16 4 "$out"
 "$bt/aapt" dump badging "$out" > "$tmp/badging"
-grep -F "name='com.aistudio.glowmation.astra7' versionCode='40'" "$tmp/badging"
+grep -F "name='com.aistudio.glowmation.astra7' versionCode='41'" "$tmp/badging"
 grep -F "native-code: 'arm64-v8a'" "$tmp/badging"
 if grep -Fxq 'application-debuggable' "$tmp/badging"; then echo 'Unexpected debuggable APK'; exit 1; fi
 python3 astra/verify.py "$source_apk" "$out"
@@ -69,4 +105,12 @@ for dex in classes{3..7}.dex classes11.dex; do
     unzip -p "$out" "$dex" > "$tmp/$dex"
     "$bt/dexdump" -c "$tmp/$dex"
 done
+# Verify zero RuntimeShader left in buildGpuRenderEffect (classes6.dex)
+unzip -p "$out" classes6.dex > "$tmp/classes6.dex"
+"$bt/dexdump" -d "$tmp/classes6.dex" | awk '/buildGpuRenderEffect\(/{f=1} f{print} f && /^$/{exit}' > "$tmp/gpu_fx_dump.txt"
+if grep -q "createRuntimeShaderEffect" "$tmp/gpu_fx_dump.txt"; then
+    echo "ERROR: createRuntimeShaderEffect still present in buildGpuRenderEffect!"
+    exit 1
+fi
+echo "Verified ZERO RuntimeShader in buildGpuRenderEffect!"
 sha256sum "$out"

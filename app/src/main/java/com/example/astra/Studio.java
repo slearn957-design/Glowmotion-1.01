@@ -118,15 +118,29 @@ public final class Studio implements Function1<Context,View> {
         if(editor!=null){
             LinearLayout bar=new LinearLayout(c);
             bar.setLayoutParams(new ViewGroup.LayoutParams(-1,-2));
-            String[] titles={"XYZ & jump","+ Camera","+ Null"};
+            String[] titles={"Move Cam","+ Camera","+ Null"};
             for(int i=0;i<titles.length;i++){
                 final int mode=i;
                 TextView b=button(c,titles[i]);b.setPadding(0,0,0,0);b.setTextSize(12);
                 b.setSingleLine(true);if(i==2)b.setTextColor(0xff72d4ff);
-                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(c,46),i==0?1.2f:1f);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(c,48),i==0?1.2f:1f);
                 lp.setMargins(3,0,3,0);
                 bar.addView(b,lp);
-                b.setOnClickListener(v->new CameraPanel(c,editor,-1,mode).show());
+                b.setOnClickListener(v->{
+                    Rig rig=Rig.load(Rig.name(editor));
+                    int duration=Math.max(1,Rig.ms(num(editor,"TotalProjectDuration")));
+                    int time=Math.min(duration,Rig.ms(num(editor,"CurrentTimeSecs")));
+                    if(mode==1||mode==2){
+                        int idx=rig.addLayerAt(mode==1,time<duration?time:0,duration);
+                        rig.save(Rig.name(editor));
+                        if(!(Boolean)get(editor,"getHasNullLayer"))get(editor,"toggleNullCameraLayer");
+                        get(editor,"astraRefresh");
+                        new CameraPanel(c,editor,idx,0).show();
+                    }else{
+                        int target=Math.max(0,Math.min(rig.selectedIndex,Math.max(0,rig.layers.size()-1)));
+                        new CameraPanel(c,editor,target,0).show();
+                    }
+                });
             }
             return bar;
         }
