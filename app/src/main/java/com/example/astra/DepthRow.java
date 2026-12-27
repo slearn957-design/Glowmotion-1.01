@@ -7,7 +7,10 @@ import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.WeakHashMap;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
 
@@ -15,7 +18,45 @@ import kotlin.jvm.functions.Function1;
 public final class DepthRow implements Function1<Context, View> {
     private static final int MIN_Z = -900;
     private static final int MAX_Z = 3000;
+    // The editor calls the same transaction hooks for every way of closing Move.
+    private static final Map<Object, Draft> drafts = new WeakHashMap<>();
     private final Object editor;
+
+    private static final class Draft {
+        final String projectId;
+        final Rig rig;
+        final Map<String, Map<Integer, Rig.Key>> before = new HashMap<>();
+
+        Draft(String projectId, Rig rig) {
+            this.projectId = projectId;
+            this.rig = rig;
+        }
+
+        void remember(String clipId, int time, Rig.Key key) {
+            Map<Integer, Rig.Key> keys = before.computeIfAbsent(clipId, ignored -> new HashMap<>());
+            if (!keys.containsKey(time)) keys.put(time, key);
+        }
+    }
+
+    public static void commit(Object editor) {
+        Draft draft = drafts.remove(editor);
+        if (draft != null) draft.rig.save(draft.projectId);
+    }
+
+    public static void discard(Object editor) {
+        Draft draft = drafts.remove(editor);
+        if (draft == null) return;
+        synchronized (draft.rig) {
+            draft.before.forEach((clipId, keys) -> {
+                Rig.Track track = draft.rig.plane(clipId);
+                keys.forEach((time, key) -> {
+                    if (key == null) track.remove(time);
+                    else track.put(time, key);
+                });
+            });
+        }
+        Studio.get(editor, "astraRefresh");
+    }
 
     public DepthRow(Object editor) {
         this.editor = editor;
@@ -73,7 +114,7 @@ public final class DepthRow implements Function1<Context, View> {
                 }
                 @Override public void onStopTrackingTouch(SeekBar bar) {
                     dragging = false;
-                    if (rig != null) rig.save(projectId);
+
                 }
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                     if (!fromUser || rig == null || clipId == null) return;
@@ -82,12 +123,13 @@ public final class DepthRow implements Function1<Context, View> {
                         Rig.Track track = rig.plane(clipId);
                         float[] pose = track.pose(time);
                         Rig.Key key = track.get(time);
+                        drafts.computeIfAbsent(editor, ignored -> new Draft(projectId, rig))
+                              .remember(clipId, time, key);
                         pose[2] = depth;
                         track.put(time, new Rig.Key(pose, key != null && key.jump));
                     }
                     display(depth);
                     Studio.get(editor, "astraRefresh");
-                    if (!dragging) rig.save(projectId);
                 }
             });
         }

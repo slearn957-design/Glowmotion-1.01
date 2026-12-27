@@ -692,3 +692,12 @@ for suffix in ('7$3$2$2$1$1','8$7$3$2$2$1$1'):
 transport=ui/'EditorScreenKt$EditorScreen$19$1$2.smali'
 change(transport,'invoke-interface {v8}, Landroidx/media3/exoplayer/ExoPlayer;->isPlaying()Z',
        'invoke-interface {v8}, Landroidx/media3/exoplayer/ExoPlayer;->getPlayWhenReady()Z',2)
+
+# Move depth participates in the existing drawer Apply / Discard transaction.
+for signature,local_count,action in (
+    ('commitToolSession(Ljava/lang/String;)V',120,'commit'),
+    ('discardToolSession()V',18,'discard'),
+    ('clearToolSession()V',1,'discard'),
+):
+    start=f'.method public final {signature}\n    .locals {local_count}\n'
+    change(video,start,start+f'    invoke-static/range {{p0 .. p0}}, {depth}->{action}(Ljava/lang/Object;)V\n')
