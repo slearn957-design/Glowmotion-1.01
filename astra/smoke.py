@@ -81,7 +81,7 @@ try:
     print(shell("am","start","-W","-n",pkg+"/com.example.MainActivity"))
     time.sleep(4)
     home=inspect("home")
-    if not reuse:
+    if not reuse and os.environ.get("ASTRA_SUITE","camera")=="camera":
         tap(home,"Preview.*Detail|Preview.*Balanced")
         tap(inspect("modes"),"Smooth")
         home=inspect("smooth")

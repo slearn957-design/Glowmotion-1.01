@@ -175,9 +175,9 @@ public final class CameraPanel {
         w.setDimAmount(0);w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         dialog.show();
         Rect r=new Rect();a.getWindow().getDecorView().getWindowVisibleDisplayFrame(r);
-        int h=Math.round(r.height()*.43f);
+        int h=Math.round(r.height()*.35f);
         if(timelineTopY>r.top && timelineTopY<r.bottom-dp(a,152))
-            h=Math.min(h,r.bottom-timelineTopY);
-        w.setLayout(-1,Math.min(h,dp(a,layer.camera?309:245)));
+            h=Math.min(h,r.bottom-timelineTopY-dp(a,8));
+        w.setLayout(-1,Math.min(h,dp(a,layer.camera?289:235)));
     }
 }

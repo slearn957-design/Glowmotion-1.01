@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-set -eu
-# Keep export and UI diagnostics from the same candidate even when one fails.
-status=0
-bash astra/device-checks.sh || status=1
-bash astra/export-test.sh || status=1
-adb shell cmd uimode night yes
-python3 astra/camera-smoke.py || status=1
-adb shell cmd uimode night no
-python3 astra/media-smoke.py || status=1
-exit "$status"
+set -euo pipefail
+export ASTRA_SUITE="${1:?suite required}"
+case "$ASTRA_SUITE" in
+  export) bash astra/device-checks.sh && bash astra/export-test.sh ;;
+  camera) adb shell cmd uimode night yes
+          python3 astra/camera-smoke.py ;;
+  media|playback|photo) adb shell cmd uimode night no
+                        python3 "astra/$ASTRA_SUITE-smoke.py" ;;
+  *) exit 2 ;;
+esac

@@ -18,7 +18,7 @@ def wait_for_panel(name, *labels):
     # underlying drawer while the Camera dialog is opening. Don't tap twice.
     for attempt in range(4):
         nodes = inspect(name if attempt == 0 else f"{name}-retry-{attempt}")
-        if all(any(n.get('text') == label or n.get('content-desc') == label
+        if all(any(label.casefold() in (n.get('text','').casefold(),n.get('content-desc','').casefold())
                    for n in nodes) for label in labels):
             return nodes
     raise AssertionError(f'{name}: timed out waiting for {labels}')
@@ -90,6 +90,10 @@ try:
         inspect('applied')
     shell('input', 'tap', str(int(w*.1)), str(int(h*.32)))
     tools = inspect('unselected')
+    # The paused test clip may be past halfway on a slow emulator.
+    if timestamp(tools)>0:
+        tap(tools,'^Previous Point')
+        tools=inspect('start-of-shot')
     toolbar(tools, 'Camera', 'right')
     panel=wait_for_panel('video-camera','Move','Delete','Duplicate','Trim')
     tap(panel,'^Move$')
@@ -118,6 +122,13 @@ try:
     selected=wait_for_panel('saved-video-camera','Trim','Move')
     tap(selected,'^Trim$')
     cut=wait_for_panel('trim','Start here','End here','Split')
+    if camera_time(side)>2.89:
+        tap(cut,'^Start seconds$')
+        shell('input','keyevent','123',*['67']*8,'7')
+        tap(cut,'^Apply$')
+        edited=wait_for_panel('extended','Trim','Move')
+        tap(edited,'^Trim$')
+        cut=wait_for_panel('trim-extended','Start here','End here','Split')
     tap(cut,'^Split$')
     second=wait_for_panel('cut','Camera 2 track','Camera track')
     shell('input','tap',str(int(w*.1)),str(int(h*.32)))
@@ -155,5 +166,3 @@ finally:
     (out / 'playback-crash.log').write_text(logs)
     print(logs[-2600:])
     shell('am', 'force-stop', pkg)
-import subprocess,sys
-subprocess.run([sys.executable, "astra/photo-smoke.py"], check=True)

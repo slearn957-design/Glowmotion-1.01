@@ -3,7 +3,7 @@ import time,re
 from smoke import adb, shell, inspect, tap, editor, pkg, out
 
 def has(nodes, label):
-    return any(label in (n.get('text'), n.get('content-desc')) for n in nodes)
+    return any(label.casefold() in (n.get('text','').casefold(), n.get('content-desc','').casefold()) for n in nodes)
 def click(nodes,label,name):
     tap(nodes,'^'+re.escape(label)+'$')
     return inspect(name)

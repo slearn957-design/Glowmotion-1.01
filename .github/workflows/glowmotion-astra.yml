@@ -34,6 +34,10 @@ jobs:
           compression-level: 0
   smoke:
     needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [export, camera, media, playback, photo]
     runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
@@ -60,15 +64,15 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: |
-            bash astra/check-device.sh
+            bash astra/check-device.sh ${{ matrix.suite }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Android-preview
+          name: Android-preview-${{ matrix.suite }}
           path: smoke/
           if-no-files-found: ignore
   publish:
-    if: startsWith(github.event.head_commit.message, 'Publish tested Astra build 43')
+    if: success() && startsWith(github.event.head_commit.message, 'Publish tested Astra build 43')
     needs: [package, smoke]
     runs-on: ubuntu-latest
     permissions:

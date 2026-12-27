@@ -84,4 +84,3 @@ finally:
     print(logs[-2600:])
     (out/"media-crash.log").write_text(logs)
     shell("am", "force-stop", pkg)
-    subprocess.run([sys.executable, "astra/playback-smoke.py"], check=True)

@@ -85,7 +85,7 @@ public class ExportProbe {
         Object progress=proxy("kotlin.jvm.functions.Function2",(o,m,a)->unit);
         File out=new File(root,file);
         Object started=fn.invoke(instance,ctx,source,out,config,meta,proj,w,h,0f,"qa43",null,pause,progress,continuation);
-        Object status=started instanceof Enum<?> ? started:result.get(9,TimeUnit.MINUTES);
+        Object status=type("CompositorOutcome").isInstance(started) ? started:result.get(5,TimeUnit.MINUTES);
         System.out.println("Glowmotion MP4 compositor result "+status+", bytes="+out.length());
         if(!"SUCCESS".equals(String.valueOf(status))||out.length()<800)throw new AssertionError(status);
     }
