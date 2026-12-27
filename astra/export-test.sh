@@ -17,3 +17,7 @@ if [ "$rc" -ne 0 ]; then
     exit "$rc"
 fi
 test -s smoke/timing.mp4
+if ! command -v ffmpeg >/dev/null; then
+    python3 -m pip install --only-binary=:all: --no-deps imageio-ffmpeg==0.6.0
+fi
+python3 astra/verify-export.py

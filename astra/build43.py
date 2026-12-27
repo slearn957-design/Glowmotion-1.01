@@ -212,3 +212,37 @@ for label,icon in [('Camera','Videocam'),('Null','CenterFocusStrong')]:
     :skip_{icon}
 """
 bar.write_text(s[:i]+icons+s[i:])
+
+# Some editor surfaces use local literals instead of ThemeConfig.
+# Keep neutral controls, outlines and media colours distinct from the background.
+for name in ("EditorScreen","EditorBottomBar","EditorToolSettingsViews","AdjustmentPanelView",
+             "EditorTimelineSequencer","EditorCanvasView","FullscreenPreviewOverlay"):
+    path=ui/(name+"Kt.smali")
+    s=path.read_text().replace("0xfff8fafcL","0xffffffffL")
+    if name=="EditorScreen":s=s.replace("0xff0c0e15L","0xff000000L")
+    if name=="EditorCanvasView":
+        s=s.replace("0xff0d0d0dL","0xff000000L").replace("0xffe2e8f0L","0xffffffffL")
+    if name=="EditorTimelineSequencer":
+        s=s.replace("0xff282b2fL","0xff000000L").replace("0xfff1f5f9L","0xffffffffL")
+        s=s.replace("0xffe2e8f0L","0xffffffffL")
+    path.write_text(s)
+# A LazyRow restores the previous leading item's key (Trim) after deletion.
+# Only reset on transitions in/out of Camera and Null, leaving media tools alone.
+s=st.read_text()
+i=s.index('.method public final setSelectedTrackType(')
+i=s.index('    iget-object',i)
+s=s[:i]+f"""    invoke-static {{p0, p1}}, {shots}->resetToolbar({editor}Ljava/lang/String;)V
+
+"""+s[i:]
+st.write_text(s)
+# The Add Media sheet must not select the retired combined controller.
+f=ui/'ComposableSingletons$EditorDialogsKt.smali'
+replace(f,'"3D Camera / Null Layer"','"3D layers"')
+replace(f,'"Master camera controller for pan, zoom & 3D tilt"','"Choose a Camera or a Null"')
+s=screen.read_text()
+i=s.index('.method static final EditorScreen$lambda$250$lambda$249(')
+a=s.index('    .line 2765',i)
+b=s.index('    sget-object v0, Lkotlin/Unit;',a)
+assert '"3D Camera / Null Layer active"' in s[a:b]
+screen.write_text(s[:a]+f"""    invoke-static {{p0}}, {shots}->choose({editor})V
+"""+s[b:])

@@ -87,6 +87,21 @@ public final class Shots {
         Activity a=foreground();
         if(a!=null)Toast.makeText(a,msg,Toast.LENGTH_SHORT).show();
     }
+    public static void resetToolbar(CameraKeys.Editor editor,String next){
+        if(!selected(editor)&&!CAM.equals(next)&&!NIL.equals(next))return;
+        if(Objects.equals(next,editor.getSelectedTrackType()))return;
+        Object bar=get(editor,"getBottomToolsScrollState");
+        if(bar==null)return;
+        try{bar.getClass().getMethod("requestScrollToItem",int.class,int.class).invoke(bar,0,0);}
+        catch(ReflectiveOperationException ignored){}
+    }
+    public static void choose(CameraKeys.Editor editor){
+        Activity a=foreground();
+        if(a==null)return;
+        String[] choices={"Camera","Null"};
+        dialog(a).setTitle("3D layers").setItems(choices,(d,i)->action(editor,choices[i]))
+            .setNegativeButton("Cancel",null).show();
+    }
     public static boolean action(CameraKeys.Editor editor,String name) {
         boolean add="Camera".equals(name)||"Null".equals(name);
         if(!selected(editor)&&!add)return false;

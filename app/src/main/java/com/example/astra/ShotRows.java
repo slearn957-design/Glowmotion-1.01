@@ -91,16 +91,16 @@ public final class ShotRows implements Function1<Context, View> {
         }
 
         @Override protected void onMeasure(int w, int h) {
-            int width = (int) Math.ceil(56 * d + model.pxPerSec * Math.max(5, model.duration / 1000f));
+            int width = (int) Math.ceil(model.pxPerSec * Math.max(5, model.duration / 1000f));
             setMeasuredDimension(resolveSize(Math.min(220000, width), w), resolveSize(Math.round(d * model.height), h));
         }
 
         float x(int ms) {
-            return d * 56 + model.pxPerSec * (ms / 1000f);
+            return model.pxPerSec * (ms / 1000f);
         }
 
         int msAt(float px) {
-            float raw = (px - d * 56) / Math.max(1f, model.pxPerSec);
+            float raw = px / Math.max(1f, model.pxPerSec);
             return Math.max(0, Math.min(model.duration, Math.round(raw * 1000f)));
         }
 
@@ -117,21 +117,9 @@ public final class ShotRows implements Function1<Context, View> {
             boolean isSel = layer != null && index == model.rig.selectedIndex && Shots.selected(model.editor);
             int tint = layer.camera ? Shots.accent() : Shots.blue();
 
-            // Left track header label
+            // The parent is already at project zero. Keep every bar, trim
+            // handle and diamond in the same pixel space as media and ruler.
             p.setStyle(Paint.Style.FILL);
-            p.setColor(Shots.background());
-            canvas.drawRoundRect(d, d, 54 * d, h, 5 * d, 5 * d, p);
-            if (isSel) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(1.2f * d);
-                p.setColor(tint);
-                canvas.drawRoundRect(d, d, 54 * d, h, 5 * d, 5 * d, p);
-                p.setStyle(Paint.Style.FILL);
-            }
-            p.setTextSize(8.8f * d);
-            p.setColor(tint);
-            canvas.drawText(title, 4 * d, y + 3 * d, p);
-
             float a = x(layer == null ? 0 : layer.start);
             float b = x(layer == null ? model.duration : layer.out(model.duration));
             if (b <= a) return;
@@ -151,14 +139,15 @@ public final class ShotRows implements Function1<Context, View> {
                     p.setStyle(Paint.Style.FILL);
                 }
                 p.setColor(tint);
-                float hw = (isSel ? 5f : 3f) * d;
+                float hw = Math.min((isSel ? 5f : 3f) * d,(b-a)/2f);
                 canvas.drawRoundRect(a, d, a + hw, h, 2 * d, 2 * d, p);
                 canvas.drawRoundRect(b - hw, d, b, h, 2 * d, 2 * d, p);
 
-                if (b - a > d * 58) {
-                    p.setTextSize(9f * d);
-                    canvas.drawText(title, a + hw + 5 * d, y + 2.5f * d, p);
-                }
+                p.setTextSize(10f * d);
+                float labelWidth=p.measureText(title)+d*8;
+                float left=b-a>labelWidth+hw*2?a+hw+4*d:
+                    b+labelWidth<getWidth()?b+4*d:Math.max(0,a-labelWidth);
+                canvas.drawText(title,left,y+3*d,p);
                 for (int t : layer.track.keySet()) {
                     if (layer.active(t)) diamond(canvas, x(t), h - 5.5f * d);
                 }
@@ -226,7 +215,7 @@ public final class ShotRows implements Function1<Context, View> {
             super.performClick();
             model.editor.setPlaying(false);
             if (layer==null || !model.rig.layers.contains(layer))return true;
-            if(touchX>56*d && (touchX<x(layer.start)-8*d || touchX>x(layer.out(model.duration))+8*d)) {
+            if(touchX<x(layer.start)-8*d || touchX>x(layer.out(model.duration))+8*d) {
                 Shots.select(model.editor,model.rig,-1);
                 return true;
             }

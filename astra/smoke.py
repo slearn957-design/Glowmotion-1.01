@@ -50,7 +50,10 @@ def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     time.sleep(2)
     tap(editor,'^Add Media$|^Add Video$')
     tap(inspect("sheet"),"^Photo / Image$" if photo else "^Primary Video$")
-    picker=inspect("picker")
+    for attempt in range(5):
+        picker=inspect("picker" if attempt==0 else "picker-retry-"+str(attempt))
+        if any(title in str(n.attrib) or "documentsui" in n.get("package","") for n in picker):
+            break
     if not any(title in str(n.attrib) for n in picker):
         tap(picker,"Show roots|Open navigation drawer|Show storage")
         tap(inspect("roots"),"Downloads")
@@ -95,6 +98,19 @@ try:
     tap(inspect("new"),"^Create$")
     time.sleep(3)
     editor=inspect("editor")
+    # Pixel 6 emulator on API 35 reports 4 uint32s then RGBA8888 pixels.
+    # Verify the actual editor and empty preview, avoiding controls and text.
+    if os.environ.get("ASTRA_SUITE") in ("camera","photo"):
+        import struct
+        shot=adb("exec-out","screencap")
+        w,h,fmt,_=struct.unpack_from("<4I",shot)
+        assert len(shot)==16+w*h*4 and fmt in (1,2,5),(w,h,fmt,len(shot))
+        tone=0 if os.environ["ASTRA_SUITE"]=="camera" else 255
+        for x in (w//32,w//3):
+            ix=16+4*(w*(3*h//10)+x)
+            rgb=list(shot[ix:ix+3])
+            assert rgb==[tone]*3, (x,rgb,tone)
+        print("Both editor and preview surfaces have RGB",rgb,flush=True)
     assert any('export' in (n.get('text','')+n.get('content-desc','')).lower() for n in editor)
     print("Android 15 editor opened in a fresh project.", flush=True)
 finally:
