@@ -556,7 +556,7 @@ add(video,f'''
 .end method
 ''')
 for scope in ('main','overlay'):
-    k=f'.method private static astra{scope}PanX({state}Ljava/lang/String;)F\n    .locals 6'
+    k=f'.method private static astra{scope}Enabled({state}Ljava/lang/String;)Z\n    .locals 2'
     change(video,k,k+f'\n    invoke-direct {{p0}}, {state}->astraObserve()V')
 
 
