@@ -64,12 +64,32 @@ public final class Rig {
         prefs.edit().putString(id,all.toString()).apply();
     }
     static int ms(float seconds){return Math.max(0,Math.round(seconds*1000));}
-    public static float project(String id,float time,String type,int axis,float base){
+    public static boolean hasPlane(String id, String clipId) {
+        if (id == null || clipId == null) return false;
+        Rig rig = load(id);
+        synchronized (rig) {
+            Track track = rig.planes.get(clipId);
+            return track != null && !track.isEmpty();
+        }
+    }
+
+    public static float project(String id, float time, String type, int axis, float base) {
+        return project(id, time, type, axis, base, true);
+    }
+
+    public static float project(String id,float time,String type,int axis,float base,boolean cameraEnabled){
         if(id==null)return base;
         Rig r=load(id);
         synchronized(r){
             int t=ms(time);
             Track cam=r.tracks[0],parent=r.tracks[1],plane=r.planes.get(type);
+            if (!cameraEnabled) {
+                if (axis == 2 && plane != null) {
+                    double depth = Math.max(1, 1000 + plane.at(t, 2));
+                    return (float) Math.min(10, Math.max(.1, 1000 / depth));
+                }
+                return axis == 2 ? 1f : 0f;
+            }
             if(plane==null)plane=r.tracks[2];
             float roll=parent.at(t,3);
             if(axis==3)return base-roll-cam.at(t,3)+plane.at(t,3);

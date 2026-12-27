@@ -36,7 +36,7 @@ final class CameraPanel {
         time=Rig.ms(num(editor,"CurrentTimeSecs"));
         duration=Math.max(1,Rig.ms(num(editor,"TotalProjectDuration")));
         ArrayList<String> titles=new ArrayList<>(Arrays.asList("Camera","Null"));
-        ArrayList<Rig.Track> all=new ArrayList<>(Arrays.asList(lanes[0],lanes[1]));
+        ArrayList<Rig.Track> all=new ArrayList<>(Arrays.asList(rig.tracks[0],rig.tracks[1]));
         for(String kind:new String[]{"Main","Overlay"}){
             int n=0;
             for(Object clip:(List<?>)get(editor,"get"+kind+"Clips")){

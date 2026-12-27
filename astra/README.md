@@ -1,4 +1,10 @@
-# Glowmotion Astra 1.3
+# Glowmotion Astra 1.4
+
+## Camera, Move and playback
+
+- Camera and Null tracks initialize before the layer tabs are created.
+- Select a Main or PIP layer and open Move to set Z Position. It uses the same per-layer depth keys as Camera and contributes to preview and export with or without a Camera layer.
+- Main and PIP playback stop requesting a redundant preview bitmap once the live surface has rendered. Buffering alone no longer triggers an extra seek when the player already intends to play.
 
 ## Filters and cropping
 
@@ -31,4 +37,4 @@ The bottom toolbar retains the existing action order and labels with larger icon
 
 Run `bash astra/build.sh` from the repository with JDK 21, Android platform 36 and build tools 36.0.0, Python 3, curl, OpenSSL and unzip. Downloads are pinned by digest. The script runs policy and storage checks, builds and signs the APK, verifies its signature, ZIP data, alignment, DEX integrity, original classes, control identifiers and media assets. The workflow also runs an Android 15 emulator smoke test. The historical Gradle module alone does not reproduce the Astra edition.
 
-The standalone development build uses application ID `com.aistudio.glowmation.astra4`, version code 37, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.
+The standalone development build uses application ID `com.aistudio.glowmation.astra5`, version code 38, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.

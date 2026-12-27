@@ -29,7 +29,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Glowmotion-Astra
-          path: out/Glowmotion Astra 1.3.apk
+          path: out/Glowmotion Astra 1.4.apk
           if-no-files-found: error
           compression-level: 0
   smoke:
@@ -61,6 +61,7 @@ jobs:
           disable-animations: true
           script: |
             bash astra/device-checks.sh
+            python3 astra/camera-smoke.py
             python3 astra/media-smoke.py
       - uses: actions/upload-artifact@v4
         if: always()
@@ -69,7 +70,7 @@ jobs:
           path: smoke/
           if-no-files-found: ignore
   publish:
-    if: startsWith(github.event.head_commit.message, 'Release Glowmotion Astra 1.3')
+    if: startsWith(github.event.head_commit.message, 'Release Glowmotion Astra 1.4')
     needs: package
     runs-on: ubuntu-latest
     permissions:
@@ -83,7 +84,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create astra-1.3 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Glowmotion Astra 1.3' --latest=false --prerelease \
+          gh release create astra-1.4 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Glowmotion Astra 1.4' --latest=false --prerelease \
             --notes 'ARM64 edition of Glowmotion based on gm-1.0.29. Installs alongside the original editor with separate project storage. See astra/README.md on the release tag for the change list and verification scope.' \
-            'Glowmotion Astra 1.3.apk#Glowmotion Astra 1.3.apk'
+            'Glowmotion Astra 1.4.apk#Glowmotion Astra 1.4.apk'

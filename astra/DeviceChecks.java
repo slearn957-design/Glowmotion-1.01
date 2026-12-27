@@ -101,6 +101,15 @@ public class DeviceChecks {
             Object t=call(s,"computeMainTransforms","clip1");
             close((float)call(t,"getScale"),tc[1]);close((float)call(t,"getX"),-10*tc[1]);
         }
+        Method plane=rig.getDeclaredMethod("plane",String.class); plane.setAccessible(true);
+        Map depth=(Map)plane.invoke(project,"clip1");
+        depth.put(0,key.newInstance(new float[]{0,0,250,0,0},false));
+        call(s,"setHasNullLayer",false);
+        call(s,"setCurrentTimeSecs",0f);
+        close((float)call(call(s,"computeMainTransforms","clip1"),"getScale"),.8f);
+        close((float)call(call(s,"computeMainTransforms","clip1"),"getX"),0f);
+        close((float)call(call(s,"computeMainTransforms","another"),"getScale"),1f);
+        System.out.println("Per-layer depth with Camera disabled passed");
         System.out.println("Camera depth, Null parent, interpolation and jump checks passed");
     }
 }
