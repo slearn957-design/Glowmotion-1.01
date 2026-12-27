@@ -111,5 +111,29 @@ public class DeviceChecks {
         close((float)call(call(s,"computeMainTransforms","another"),"getScale"),1f);
         System.out.println("Per-layer depth with Camera disabled passed");
         System.out.println("Camera depth, Null parent, interpolation and jump checks passed");
+        // Exercise the actual player state and compiled calls in the signed DEX.
+        Object camera=Class.forName(ui+"VideoEditorState").getConstructor().newInstance();
+        call(camera,"setProjectId","manual-keys");
+        call(camera,"setMainClips",Collections.singletonList(clip(false)));
+        call(camera,"setHasNullLayer",true);
+        call(camera,"setSelectedTrackType","null_layer");
+        call(camera,"setCurrentTimeSecs",0f);
+        call(camera,"toggleOrUpdateKeyframe","null_layer",null);
+        if(!(boolean)call(camera,"hasKeyframeAt","camera",null,0f,.02f))throw new AssertionError("First camera key");
+        call(camera,"setCurrentTimeSecs",2f);
+        Class<?> keys=Class.forName("com.example.astra.CameraKeys");
+        Class<?> editor=Class.forName("com.example.astra.CameraKeys$Editor");
+        keys.getMethod("setZoom",editor,float.class).invoke(null,camera,2f);
+        keys.getMethod("setPanX",editor,float.class).invoke(null,camera,80f);
+        if(((List<?>)call(camera,"getCustomKeyframesList")).size()!=2)throw new AssertionError("Duplicate camera key");
+        call(camera,"setCurrentTimeSecs",1f);
+        Object mid=call(camera,"computeMainTransforms","clip1");
+        close((float)call(mid,"getScale"),1.5f);
+        close((float)call(mid,"getX"),60f);
+        call(camera,"setCurrentTimeSecs",2f);
+        call(camera,"toggleOrUpdateKeyframe","camera",null);
+        if(((List<?>)call(camera,"getCustomKeyframesList")).size()!=1 || !(boolean)call(camera,"getHasNullLayer"))
+            throw new AssertionError("Removing key changed the camera layer");
+        System.out.println("Manual camera add, auto-keyed pan and zoom, interpolation and toggle passed");
     }
 }

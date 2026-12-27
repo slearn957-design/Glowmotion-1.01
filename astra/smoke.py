@@ -1,6 +1,6 @@
 """Fresh emulator only. Check Astra without touching an existing project."""
 import hashlib, os, re, time, subprocess, pathlib, xml.etree.ElementTree as ET
-pkg="com.aistudio.glowmation.astra5"
+pkg="com.aistudio.glowmation.astra6"
 out=pathlib.Path("smoke") / os.environ.get("ASTRA_CAPTURE_DIR", "")
 
 out.mkdir(exist_ok=True, parents=True)

@@ -36,6 +36,9 @@ public final class PreviewRuntime {
         return new Pair<>(PreviewPolicy.longSide(quality),PreviewPolicy.shortSide(quality));
     }
     public static int frameHeight() { return PreviewPolicy.shortSide(mode()); }
+    // Keep Detail's higher ceiling. The retriever fits within the input
+    // dimensions, so a 144p source is never enlarged to a 1080p bitmap.
+    public static int pausedHeight() { return Math.max(1080,frameHeight()); }
     // Smooth playback can reuse a frame. A paused playhead must address the original timestamp.
     public static long stepUs(boolean playing) {
         if (!playing) return 1L;

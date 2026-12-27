@@ -3216,7 +3216,8 @@ fun NullCameraTrackRow(
             }
         }
 
-        // Camera Track Bar
+        // Camera Track Bar with keyframe diamonds
+        Box {
         Box(
             modifier = Modifier
                 .width(trackWidthDp)
@@ -3244,6 +3245,22 @@ fun NullCameraTrackRow(
                     color = Color.White
                 )
             }
+        }
+        state.customKeyframesList.filter { it.target == "camera" }.forEach { kf ->
+            val x = (kf.timeSecs * (tickWidthPx / density.density)).dp
+            Text(
+                text = "\u25C6",
+                fontSize = 14.sp,
+                color = Color.Yellow,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset(x = x - 5.dp)
+                    .clickable {
+                        onSelect()
+                        state.currentTimeSecs = kf.timeSecs
+                    }
+            )
+        }
         }
     }
 }

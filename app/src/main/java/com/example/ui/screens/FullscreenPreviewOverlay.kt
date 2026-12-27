@@ -636,7 +636,7 @@ fun FullscreenPreviewOverlay(
                                                                             if (!mainNeedsAdvancedAdjust) {
                                                                                 fsMainAdvVideoBmp = null
                                                                             }
-                                                                            if (mainNeedsAdvancedAdjust || !isPlaying || fsMainFallbackBmp == null) {
+                                                                            if (!isPlaying || (!mainNeedsAdvancedAdjust && fsMainFallbackBmp == null)) {
                                                                                 val decoded = VideoThumbnailHelper.getFrameThumbnail(context, activeUri, mainQuantUs, targetHeight = com.example.astra.PreviewRuntime.frameHeight())
                                                                                 if (decoded != null) {
                                                                                     fsMainFallbackBmp = decoded
@@ -685,7 +685,7 @@ fun FullscreenPreviewOverlay(
                                                                                             textureViewRef[0] = this@apply
                                                                                             try {
                                                                                                 mainExoPlayer.setVideoTextureView(this@apply)
-                                                                                                if (!mainExoPlayer.isPlaying) {
+                                                                                                if (!mainExoPlayer.playWhenReady) {
                                                                                                     mainExoPlayer.seekTo(mainExoPlayer.currentPosition)
                                                                                                 }
                                                                                             } catch (_: Throwable) {}
@@ -742,7 +742,7 @@ fun FullscreenPreviewOverlay(
                                                                             modifier = Modifier.fillMaxSize()
                                                                         )
                                                                         val advFsMainBmp = fsMainAdvVideoBmp?.takeIf { !it.isRecycled }
-                                                                        if (mainNeedsAdvancedAdjust && advFsMainBmp != null) {
+                                                                        if (mainNeedsAdvancedAdjust && !isPlaying && advFsMainBmp != null) {
                                                                             Image(
                                                                                 bitmap = advFsMainBmp.asImageBitmap(),
                                                                                 contentDescription = "Graded Fullscreen Main Video Frame",
@@ -1198,7 +1198,7 @@ fun FullscreenPreviewOverlay(
                                                                                     if (!ovNeedsAdvancedAdjust) {
                                                                                         fsOvAdvVideoBmp = null
                                                                                     }
-                                                                                    if (ovNeedsAdvancedAdjust || !isPlaying || fsOvFallbackBmp == null) {
+                                                                                    if (!isPlaying || (!ovNeedsAdvancedAdjust && fsOvFallbackBmp == null)) {
                                                                                         val decoded = VideoThumbnailHelper.getFrameThumbnail(context, ovUri, ovQuantUs, targetHeight = com.example.astra.PreviewRuntime.frameHeight())
                                                                                         if (decoded != null) {
                                                                                             fsOvFallbackBmp = decoded
@@ -1247,7 +1247,7 @@ fun FullscreenPreviewOverlay(
                                                                                                     ovTextureViewRef[0] = this@apply
                                                                                                     try {
                                                                                                         overlayExoPlayer.setVideoTextureView(this@apply)
-                                                                                                        if (!overlayExoPlayer.isPlaying) {
+                                                                                                        if (!overlayExoPlayer.playWhenReady) {
                                                                                                             overlayExoPlayer.seekTo(overlayExoPlayer.currentPosition)
                                                                                                         }
                                                                                                     } catch (_: Throwable) {}
@@ -1304,7 +1304,7 @@ fun FullscreenPreviewOverlay(
                                                                                     modifier = Modifier.fillMaxSize()
                                                                                 )
                                                                                 val advFsOvVidBmp = fsOvAdvVideoBmp?.takeIf { !it.isRecycled }
-                                                                                if (ovNeedsAdvancedAdjust && advFsOvVidBmp != null) {
+                                                                                if (ovNeedsAdvancedAdjust && !isPlaying && advFsOvVidBmp != null) {
                                                                                     Image(
                                                                                         bitmap = advFsOvVidBmp.asImageBitmap(),
                                                                                         contentDescription = "Graded Fullscreen Overlay Video Frame",

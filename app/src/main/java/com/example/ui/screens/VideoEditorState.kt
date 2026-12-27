@@ -487,6 +487,41 @@ public class VideoEditorState(
     var nullCameraRotation by mutableFloatStateOf(0f)
     var nullCamera3DTilt by mutableFloatStateOf(0f)
 
+    fun cameraNow(): CustomKeyframe = cameraPoseAt(
+        customKeyframesList, currentTimeSecs,
+        CustomKeyframe(currentTimeSecs, "camera", nullCameraPanX, nullCameraPanY, nullCameraZoom, nullCameraRotation)
+    )
+
+    private fun cameraKeyIndexAtPlayhead(): Int = customKeyframesList.indexOfFirst {
+        it.target == "camera" && kotlin.math.abs(it.timeSecs - currentTimeSecs) <= 0.05f
+    }
+
+    /** Edit camera values; once the camera is animated, the edit is keyed at the playhead. */
+    fun editCamera(change: () -> Unit) {
+        val now = cameraNow()
+        nullCameraPanX = now.posX
+        nullCameraPanY = now.posY
+        nullCameraZoom = now.scale
+        nullCameraRotation = now.rotation
+        change()
+        if (customKeyframesList.none { it.target == "camera" }) return
+        val key = CustomKeyframe(currentTimeSecs, "camera", nullCameraPanX, nullCameraPanY,
+            nullCameraZoom, nullCameraRotation, isManual = true)
+        val list = customKeyframesList.toMutableList()
+        val i = cameraKeyIndexAtPlayhead()
+        if (i >= 0) list[i] = key.copy(timeSecs = list[i].timeSecs) else list.add(key)
+        customKeyframesList = list.sortedBy { it.timeSecs }
+    }
+
+    private fun removeCameraKeyAtPlayhead(): Boolean {
+        val i = cameraKeyIndexAtPlayhead()
+        if (i < 0) return false
+        saveHistorySnapshot("Remove Camera Keyframe")
+        customKeyframesList = customKeyframesList.toMutableList().also { it.removeAt(i) }
+        notify("Camera keyframe deleted")
+        return true
+    }
+
     var aiCutoutEnabled by mutableStateOf(false)
     var aiCutoutFeather by mutableFloatStateOf(0f)
     var aiCutoutObjectAdjust by mutableFloatStateOf(50f)
@@ -4081,6 +4116,7 @@ public class VideoEditorState(
             }
             "null_layer" -> {
                 hasNullLayer = false
+                customKeyframesList = customKeyframesList.filterNot { it.target == "camera" }
                 nullCameraPanX = 0f
                 nullCameraPanY = 0f
                 nullCameraZoom = 1f
@@ -4678,6 +4714,9 @@ public class VideoEditorState(
     fun hasKeyframeAt(target: String?, clipId: String?, timeSecs: Float, threshold: Float = 0.02f): Boolean {
         val effTarget = (target ?: "main").lowercase()
         val effClipId = clipId ?: getActiveTargetClip()?.id
+        if (effTarget == "null_layer" || effTarget == "camera") {
+            return customKeyframesList.any { it.target == "camera" && kotlin.math.abs(it.timeSecs - timeSecs) <= 0.05f }
+        }
         return customKeyframesList.any { kf ->
             belongPredicate(kf, effTarget, effClipId) && kotlin.math.abs(kf.timeSecs - timeSecs) <= threshold
         }
@@ -4759,6 +4798,7 @@ public class VideoEditorState(
     }
 
     private fun belongPredicate(kf: CustomKeyframe, effectiveTarget: String, effectiveClipId: String?): Boolean {
+        if (effectiveTarget.lowercase() == "null_layer" || effectiveTarget.lowercase() == "camera") return kf.target == "camera"
         val trackList = when (effectiveTarget.lowercase()) {
             "main" -> mainClips
             "overlay" -> overlayClips
@@ -4852,6 +4892,15 @@ public class VideoEditorState(
         val currentClip = getActiveTargetClip()
         val effectiveClipId = clipId ?: currentClip?.id
         val effectiveTarget = target.lowercase()
+
+        if (effectiveTarget == "camera" || effectiveTarget == "null_layer" || selectedTrackType == "null_layer") {
+            if (!hasNullLayer || removeCameraKeyAtPlayhead()) return
+            saveHistorySnapshot("Add Camera Keyframe")
+            val pose = cameraNow().copy(timeSecs = currentTimeSecs, clipId = null, isManual = true)
+            customKeyframesList = (customKeyframesList + pose).sortedBy { it.timeSecs }
+            notify("Camera keyframe added")
+            return
+        }
 
         // Captures modified live transform edits cleanly at 0.05s+ steps, or pins evaluated curve when untouched
         val currentTransform = when (effectiveTarget) {
@@ -5260,10 +5309,10 @@ public class VideoEditorState(
         val defaultRot = if (isEditingThisMain) positionZRotation else activeClip.rotation
         val defaultOpacity = (if (isEditingThisMain) mainMediaOpacity else activeClip.opacity).coerceIn(0.05f, 1f)
 
-        val camX = if (hasNullLayer) nullCameraPanX else 0f
-        val camY = if (hasNullLayer) nullCameraPanY else 0f
-        val camZoom = if (hasNullLayer) nullCameraZoom else 1f
-        val camRot = if (hasNullLayer) nullCameraRotation else 0f
+        val camX = if (hasNullLayer) cameraNow().posX else 0f
+        val camY = if (hasNullLayer) cameraNow().posY else 0f
+        val camZoom = if (hasNullLayer) cameraNow().scale else 1f
+        val camRot = if (hasNullLayer) cameraNow().rotation else 0f
 
         val shakeEnabled = if (isEditingThisMain) (isShakeEffectEnabled || selectedEffectName.equals("Shake", ignoreCase = true))
             else (activeClip?.isShakeEffectEnabled == true || activeClip?.effectName.equals("Shake", ignoreCase = true))
@@ -5326,10 +5375,10 @@ public class VideoEditorState(
         val defaultRot = if (isEditingThisOverlay) overlayRotation else activeClip.rotation
         val defaultOpacity = (if (isEditingThisOverlay) overlayOpacity else activeClip.opacity).coerceIn(0.05f, 1f)
 
-        val camX = if (hasNullLayer) nullCameraPanX else 0f
-        val camY = if (hasNullLayer) nullCameraPanY else 0f
-        val camZoom = if (hasNullLayer) nullCameraZoom else 1f
-        val camRot = if (hasNullLayer) nullCameraRotation else 0f
+        val camX = if (hasNullLayer) cameraNow().posX else 0f
+        val camY = if (hasNullLayer) cameraNow().posY else 0f
+        val camZoom = if (hasNullLayer) cameraNow().scale else 1f
+        val camRot = if (hasNullLayer) cameraNow().rotation else 0f
 
         val shakeEnabled = if (isEditingThisOverlay) (isShakeEffectEnabled || selectedEffectName.equals("Shake", ignoreCase = true))
             else (activeClip?.isShakeEffectEnabled == true || activeClip?.effectName.equals("Shake", ignoreCase = true))
@@ -5503,9 +5552,11 @@ public class VideoEditorState(
 
         // Priority 1: If Camera / Null Layer is selected or target track is null_layer / camera
         if (selectedTrackType == "null_layer" || selectedTrackType == "camera" || activeToolSetting == "Camera" || activeToolSetting == "Null Layer") {
+            if (hasNullLayer && removeCameraKeyAtPlayhead()) return
             if (hasNullLayer) {
                 saveHistorySnapshot("Delete Null Camera Layer")
                 hasNullLayer = false
+                customKeyframesList = customKeyframesList.filterNot { it.target == "camera" }
                 nullCameraPanX = 0f
                 nullCameraPanY = 0f
                 nullCameraZoom = 1f

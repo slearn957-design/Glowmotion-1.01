@@ -2175,7 +2175,7 @@ fun EditorCanvasView(
                                                                         mainAdvancedVideoBmp = null
                                                                     }
                                                                     snapshotFlow {
-                                                                        if (!mainNeedsAdvancedAdjust && state.isPlaying && mainFallbackBmp != null) {
+                                                                        if (state.isPlaying && (mainNeedsAdvancedAdjust || mainFallbackBmp != null)) {
                                                                             null
                                                                         } else {
                                                                             val stepUs = com.example.astra.PreviewRuntime.stepUs(state.isPlaying)
@@ -2298,7 +2298,7 @@ fun EditorCanvasView(
                                                                     modifier = Modifier.fillMaxSize()
                                                                 )
                                                                 val advVidBmp = mainAdvancedVideoBmp?.takeIf { !it.isRecycled }
-                                                                if (mainNeedsAdvancedAdjust && advVidBmp != null) {
+                                                                if (mainNeedsAdvancedAdjust && !state.isPlaying && advVidBmp != null) {
                                                                     Image(
                                                                         bitmap = advVidBmp.asImageBitmap(),
                                                                         contentDescription = "Graded Main Video Frame",
@@ -2816,7 +2816,7 @@ fun EditorCanvasView(
                                                                                 ovAdvancedVideoBmp = null
                                                                             }
                                                                             snapshotFlow {
-                                                                                if (!ovNeedsAdvancedAdjust && state.isPlaying && ovFallbackBmp != null) {
+                                                                                if (state.isPlaying && (ovNeedsAdvancedAdjust || ovFallbackBmp != null)) {
                                                                                     null
                                                                                 } else {
                                                                                     val stepUs = com.example.astra.PreviewRuntime.stepUs(state.isPlaying)
@@ -2939,7 +2939,7 @@ fun EditorCanvasView(
                                                                             modifier = Modifier.fillMaxSize()
                                                                         )
                                                                         val advOvVidBmp = ovAdvancedVideoBmp?.takeIf { !it.isRecycled }
-                                                                        if (ovNeedsAdvancedAdjust && advOvVidBmp != null) {
+                                                                        if (ovNeedsAdvancedAdjust && !state.isPlaying && advOvVidBmp != null) {
                                                                             Image(
                                                                                 bitmap = advOvVidBmp.asImageBitmap(),
                                                                                 contentDescription = "Graded Overlay Video Frame",
@@ -3739,8 +3739,10 @@ fun EditorCanvasView(
                         .pointerInput(Unit) {
                             detectDragGestures { change, dragAmount ->
                                 change.consume()
-                                state.nullCameraPanX = (state.nullCameraPanX + dragAmount.x).coerceIn(-400f, 400f)
-                                state.nullCameraPanY = (state.nullCameraPanY + dragAmount.y).coerceIn(-400f, 400f)
+                                state.editCamera {
+                                    state.nullCameraPanX = (state.nullCameraPanX + dragAmount.x).coerceIn(-400f, 400f)
+                                    state.nullCameraPanY = (state.nullCameraPanY + dragAmount.y).coerceIn(-400f, 400f)
+                                }
                             }
                         }
                 ) {

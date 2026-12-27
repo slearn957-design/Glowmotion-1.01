@@ -633,14 +633,14 @@ public class EditorStateHolder(
             backing.removeTokenFromLayerOrder("null_layer")
         }
     }
-    val nullCameraPanX: Float get() = backing.nullCameraPanX
-    val onNullCameraPanXChange: (Float) -> Unit = { backing.nullCameraPanX = it }
-    val nullCameraPanY: Float get() = backing.nullCameraPanY
-    val onNullCameraPanYChange: (Float) -> Unit = { backing.nullCameraPanY = it }
-    val nullCameraZoom: Float get() = backing.nullCameraZoom
-    val onNullCameraZoomChange: (Float) -> Unit = { backing.nullCameraZoom = it }
-    val nullCameraRotation: Float get() = backing.nullCameraRotation
-    val onNullCameraRotationChange: (Float) -> Unit = { backing.nullCameraRotation = it }
+    val nullCameraPanX: Float get() = backing.cameraNow().posX
+    val onNullCameraPanXChange: (Float) -> Unit = { v -> backing.editCamera { backing.nullCameraPanX = v } }
+    val nullCameraPanY: Float get() = backing.cameraNow().posY
+    val onNullCameraPanYChange: (Float) -> Unit = { v -> backing.editCamera { backing.nullCameraPanY = v } }
+    val nullCameraZoom: Float get() = backing.cameraNow().scale
+    val onNullCameraZoomChange: (Float) -> Unit = { v -> backing.editCamera { backing.nullCameraZoom = v } }
+    val nullCameraRotation: Float get() = backing.cameraNow().rotation
+    val onNullCameraRotationChange: (Float) -> Unit = { v -> backing.editCamera { backing.nullCameraRotation = v } }
     val nullCamera3DTilt: Float get() = backing.nullCamera3DTilt
     val onNullCamera3DTiltChange: (Float) -> Unit = { backing.nullCamera3DTilt = it }
     val isChromaAimActive: Boolean get() = backing.isChromaAimActive

@@ -1,10 +1,18 @@
 # Glowmotion Astra 1.4
 
+## Build 39
+
+Select the Null Camera timeline row and tap the diamond to add a manual key. Scrub to a new time and adjust pan, zoom or roll to write the next key. Tap a yellow marker to jump to it. Tap the diamond again at a key to remove it. These keys use the regular project history and apply to Main, PIP and export.
+
+The separate **XYZ & jump** panel retains the Camera and Null lanes, playhead slider, previous and next arrows, Jump keys, guide and per-clip depth. The two lanes in that panel edit the 3D rig. The timeline row edits the independent manual camera pose.
+
+Install this ARM64 build alongside build 38. It has a separate app identity and separate storage. Keep the earlier installation for its projects. The build entry point is `bash astra/build.sh`.
+
 ## Camera, Move and playback
 
 - Camera and Null tracks initialize before the layer tabs are created.
 - Select a Main or PIP layer and open Move to set Z Position. It uses the same per-layer depth keys as Camera and contributes to preview and export with or without a Camera layer.
-- Main and PIP playback stop requesting a redundant preview bitmap once the live surface has rendered. Buffering alone no longer triggers an extra seek when the player already intends to play.
+- Main and PIP use their live video surfaces during playback, including fullscreen. Pausing requests a still at the playhead with a target of 1080p or higher, limited by the source. Reattaching an already-synced playing surface avoids a redundant seek. Extra layers without a live player retain their fallback renderer.
 
 ## Filters and cropping
 
@@ -37,7 +45,7 @@ The bottom toolbar retains the existing action order and labels with larger icon
 
 Run `bash astra/build.sh` from the repository with JDK 21, Android platform 36 and build tools 36.0.0, Python 3, curl, OpenSSL and unzip. Downloads are pinned by digest. The script runs policy and storage checks, builds and signs the APK, verifies its signature, ZIP data, alignment, DEX integrity, original classes, control identifiers and media assets. The workflow also runs an Android 15 emulator smoke test. The historical Gradle module alone does not reproduce the Astra edition.
 
-The standalone development build uses application ID `com.aistudio.glowmation.astra5`, version code 38, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.
+The standalone development build uses application ID `com.aistudio.glowmation.astra6`, version code 39, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.
 
 ### Rebuilding when the gm-1.0 download is unavailable
 

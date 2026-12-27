@@ -24,10 +24,10 @@ def add(path,body):
     with path.open('a') as out: out.write('\n'+body.strip()+'\n')
 
 main=app/'MainActivity.smali'
-change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra5')
-change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x26')
-change(app/'BuildConfig.smali','1.0.29','1.0.38')
-change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.38 (38) [Astra 1.4]')
+change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra6')
+change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x27')
+change(app/'BuildConfig.smali','1.0.29','1.0.39')
+change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.39 (39) [Astra 1.4]')
 supercall='invoke-super {p0, p1}, Landroidx/activity/ComponentActivity;->onCreate(Landroid/os/Bundle;)V'
 change(main,supercall,supercall+'\n    invoke-static {p0}, '+preview+'->init(Landroid/content/Context;)V')
 add(main,"""
@@ -560,19 +560,13 @@ for scope in ('main','overlay'):
     change(video,k,k+f'\n    invoke-direct {{p0}}, {state}->astraObserve()V')
 
 
-# .29 hides its original-source bitmap once TextureView reports its first
-# frame, even while paused. Draw the decoded frame over the surface at rest.
+# Only a paused canvas can put a source still above the live player.
 for branch,marker in [('ce','0x6293136d'),('165','-0x13d9ed2c')]:
     old=f'if-nez v0, :cond_{branch}\n\n    const v0, {marker}'
-    change(canvas,old,f'''if-eqz v0, :astraFrame_{branch}
-    invoke-virtual/range {{p0 .. p0}}, {state}->isPlaying()Z
+    change(canvas,old,f"""invoke-virtual/range {{p0 .. p0}}, {state}->isPlaying()Z
     move-result v0
     if-nez v0, :cond_{branch}
-    invoke-static {{}}, {preview}->mode()I
-    move-result v0
-    if-nez v0, :cond_{branch}
-    :astraFrame_{branch}
-    const v0, {marker}''')
+    const v0, {marker}""")
 
 
 # Record the actual untransformed pixel box used by the media. During a
@@ -701,3 +695,8 @@ for signature,local_count,action in (
 ):
     start=f'.method public final {signature}\n    .locals {local_count}\n'
     change(video,start,start+f'    invoke-static/range {{p0 .. p0}}, {depth}->{action}(Ljava/lang/Object;)V\n')
+
+import camera_keys
+camera_keys.install(ui, utils, change, add)
+import live_preview
+live_preview.install(ui, change)

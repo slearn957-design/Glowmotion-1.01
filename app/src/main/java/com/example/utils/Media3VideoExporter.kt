@@ -499,10 +499,17 @@ object Media3VideoExporter {
         )
         if (!config.hasNullLayer) return baseKf
 
-        val camX = config.nullCameraPanX
-        val camY = config.nullCameraPanY
-        val camZoom = config.nullCameraZoom.coerceIn(0.1f, 10f)
-        val camRot = config.nullCameraRotation
+        val cam = com.example.ui.screens.cameraPoseAt(
+            config.keyframes.filter { it.target == "camera" }.map {
+                com.example.ui.screens.CustomKeyframe(it.timeSecs, "camera", it.posX, it.posY, it.scale, it.rotation)
+            }, timeSecs,
+            com.example.ui.screens.CustomKeyframe(timeSecs, "camera", config.nullCameraPanX,
+                config.nullCameraPanY, config.nullCameraZoom, config.nullCameraRotation)
+        )
+        val camX = cam.posX
+        val camY = cam.posY
+        val camZoom = cam.scale.coerceIn(0.1f, 10f)
+        val camRot = cam.rotation
         return baseKf.copy(
             posX = (baseKf.posX + camX) * camZoom,
             posY = (baseKf.posY + camY) * camZoom,
@@ -536,10 +543,17 @@ object Media3VideoExporter {
             return baseKf
         }
 
-        val camX = config.nullCameraPanX
-        val camY = config.nullCameraPanY
-        val camZoom = config.nullCameraZoom.coerceIn(0.1f, 10f)
-        val camRot = config.nullCameraRotation
+        val cam = com.example.ui.screens.cameraPoseAt(
+            config.keyframes.filter { it.target == "camera" }.map {
+                com.example.ui.screens.CustomKeyframe(it.timeSecs, "camera", it.posX, it.posY, it.scale, it.rotation)
+            }, timeSecs,
+            com.example.ui.screens.CustomKeyframe(timeSecs, "camera", config.nullCameraPanX,
+                config.nullCameraPanY, config.nullCameraZoom, config.nullCameraRotation)
+        )
+        val camX = cam.posX
+        val camY = cam.posY
+        val camZoom = cam.scale.coerceIn(0.1f, 10f)
+        val camRot = cam.rotation
         return baseKf.copy(
             posX = (baseKf.posX + camX) * camZoom,
             posY = (baseKf.posY + camY) * camZoom,

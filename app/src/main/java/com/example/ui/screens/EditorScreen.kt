@@ -207,6 +207,21 @@ data class CustomKeyframe(
     val isOpacityAnchor: Boolean = false
 )
 
+/** Camera pose at [time]: linear blend of "camera" keyframes, else [fallback]. */
+fun cameraPoseAt(keyframes: List<CustomKeyframe>, time: Float, fallback: CustomKeyframe): CustomKeyframe {
+    val keys = keyframes.filter { it.target == "camera" }.sortedBy { it.timeSecs }
+    if (keys.isEmpty()) return fallback
+    if (time <= keys.first().timeSecs) return keys.first()
+    if (time >= keys.last().timeSecs) return keys.last()
+    val i = keys.indexOfLast { it.timeSecs <= time }
+    val a = keys[i]
+    val b = keys[i + 1]
+    val p = (time - a.timeSecs) / (b.timeSecs - a.timeSecs).coerceAtLeast(0.0001f)
+    fun mix(x: Float, y: Float) = x + (y - x) * p
+    return a.copy(timeSecs = time, posX = mix(a.posX, b.posX), posY = mix(a.posY, b.posY),
+        scale = mix(a.scale, b.scale), rotation = mix(a.rotation, b.rotation))
+}
+
 data class EditorHistoryState(
     val mainClips: List<TimelineClip> = emptyList(),
     val audioClips: List<TimelineClip> = emptyList(),

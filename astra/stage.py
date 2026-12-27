@@ -7,7 +7,7 @@ BASE = "bf200efd89ae0fddddd560a6572dba73afc51a398b8ab7af7e4b5cfd8305ff10"
 ASTRA13 = "771ce0e557bccc3029b1bca80e9e3a809c93bc67a42c510c1e753d2599be4ec4"
 PREVIOUS = "com.aistudio.glowmation.astra4"
 OLD = "com.aistudio.glowmation.vzedrf"
-NEW = "com.aistudio.glowmation.astra5"
+NEW = "com.aistudio.glowmation.astra6"
 PARTS = {"classes.dex":"classes7.dex", **{f"classes{i}.dex":f"classes{i}.dex" for i in range(3,7)}}
 
 def exact(data, src, dst, count):
@@ -20,15 +20,15 @@ def manifest(buf, previous=False):
     def u(s): return s.encode('utf-16le')
     if previous:
         buf = exact(buf,u(PREVIOUS),u(NEW),4)
-        buf = exact(buf,u("1.0.37"),u("1.0.38"),1)
-        return exact(buf,struct.pack('<HBBI',8,0,16,37),struct.pack('<HBBI',8,0,16,38),1)
+        buf = exact(buf,u("1.0.37"),u("1.0.39"),1)
+        return exact(buf,struct.pack('<HBBI',8,0,16,37),struct.pack('<HBBI',8,0,16,39),1)
     buf = exact(buf,u(OLD),u(NEW),4)
-    buf = exact(buf,u("1.0.29"),u("1.0.38"),1)
+    buf = exact(buf,u("1.0.29"),u("1.0.39"),1)
     # The pinned manifest maps binary XML string 7 to android:debuggable.
     # Disable debugger attachment in the distributed standalone build.
     flag = struct.pack("<IIHBBI",7,0xffffffff,8,0,0x12,0xffffffff)
     buf = exact(buf,flag,flag[:-4]+bytes(4),1)
-    return exact(buf,struct.pack('<HBBI',8,0,16,29),struct.pack('<HBBI',8,0,16,38),1)
+    return exact(buf,struct.pack('<HBBI',8,0,16,29),struct.pack('<HBBI',8,0,16,39),1)
 
 def prepare(source, directory):
     expected = ASTRA13 if source.name == 'astra-1.3.apk' else BASE
