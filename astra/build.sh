@@ -37,6 +37,8 @@ javac --release 11 -d "$tmp/tests" "$src/CanvasGeometry.java" "$src/PreviewPolic
 java -cp "$tmp/tests" com.example.astra.Checks
 java -cp "$tmp/tests" com.example.astra.CameraChecks
 javac --release 11 -cp "$android:$tmp/kotlin.jar:$tmp/ffmpeg.jar" -d "$tmp/compiled" "$src"/*.java
+javac --release 11 -cp "$tmp/compiled:$android:$tmp/kotlin.jar" -d "$tmp/tests" astra/LayerChecks.java
+java -cp "$tmp/tests:$tmp/compiled:$android:$tmp/kotlin.jar" com.example.astra.LayerChecks
 jar cf "$tmp/changes.jar" -C "$tmp/compiled" .
 "$bt/d8" --release --min-api 24 --lib "$android" --classpath "$tmp/kotlin.jar" --classpath "$tmp/ffmpeg.jar" --output "$tmp/java" "$tmp/changes.jar"
 python3 astra/stage.py prepare "$source_apk" "$tmp"
@@ -59,7 +61,7 @@ fi
 "$bt/apksigner" verify --verbose --print-certs "$out"
 "$bt/zipalign" -c -P 16 4 "$out"
 "$bt/aapt" dump badging "$out" > "$tmp/badging"
-grep -F "name='com.aistudio.glowmation.astra6' versionCode='39'" "$tmp/badging"
+grep -F "name='com.aistudio.glowmation.astra7' versionCode='40'" "$tmp/badging"
 grep -F "native-code: 'arm64-v8a'" "$tmp/badging"
 if grep -Fxq 'application-debuggable' "$tmp/badging"; then echo 'Unexpected debuggable APK'; exit 1; fi
 python3 astra/verify.py "$source_apk" "$out"

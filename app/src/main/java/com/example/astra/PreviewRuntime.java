@@ -35,6 +35,9 @@ public final class PreviewRuntime {
         int quality=PreviewPolicy.level(requested, low || limited);
         return new Pair<>(PreviewPolicy.longSide(quality),PreviewPolicy.shortSide(quality));
     }
+    public static int gradeSide(int requestedSide) {
+        return Math.max(limited ? 1600 : 2160, requestedSide);
+    }
     public static int frameHeight() { return PreviewPolicy.shortSide(mode()); }
     // Keep Detail's higher ceiling. The retriever fits within the input
     // dimensions, so a 144p source is never enlarged to a 1080p bitmap.

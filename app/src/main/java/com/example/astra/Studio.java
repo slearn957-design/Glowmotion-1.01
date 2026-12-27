@@ -17,6 +17,7 @@ import kotlin.jvm.functions.Function1;
 public final class Studio implements Function1<Context,View> {
     private static WeakReference<Activity> activity=new WeakReference<>(null);
     public static void init(Activity a){activity=new WeakReference<>(a); Rig.init(a);}
+    static Activity foreground(){return activity.get();}
     private static final Map<Object,Boolean> gif=Collections.synchronizedMap(new WeakHashMap<>());
     private final Object[] fields;
     private final Object editor;
@@ -115,9 +116,19 @@ public final class Studio implements Function1<Context,View> {
     @Override public View invoke(Context context){
         Activity a=activity.get();Context c=a==null?context:a;
         if(editor!=null){
-            TextView b=button(c,"Camera   /   Null      ·      XYZ & jump     ›");
-            b.setOnClickListener(v->new CameraPanel(c,editor).show());
-            return b;
+            LinearLayout bar=new LinearLayout(c);
+            bar.setLayoutParams(new ViewGroup.LayoutParams(-1,-2));
+            String[] titles={"XYZ & jump","+ Camera","+ Null"};
+            for(int i=0;i<titles.length;i++){
+                final int mode=i;
+                TextView b=button(c,titles[i]);b.setPadding(0,0,0,0);b.setTextSize(12);
+                b.setSingleLine(true);if(i==2)b.setTextColor(0xff72d4ff);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(c,46),i==0?1.2f:1f);
+                lp.setMargins(3,0,3,0);
+                bar.addView(b,lp);
+                b.setOnClickListener(v->new CameraPanel(c,editor,-1,mode).show());
+            }
+            return bar;
         }
         LinearLayout rows=new LinearLayout(c);rows.setOrientation(LinearLayout.VERTICAL);
         rows.setLayoutParams(new ViewGroup.LayoutParams(-1,-2));

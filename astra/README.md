@@ -1,5 +1,15 @@
 # Glowmotion Astra 1.4
 
+## Build 40
+
+Open **Null Camera**. Use **+ Camera** or **+ Null** to add only that kind of layer. **XYZ & jump** opens the dock with the original pair on a new project. The dock uses the measured space below the preview. Each saved layer has a separate row in the editor. Tap a row to edit it.
+
+- In **Layers**, tap a name to select a row. Use the slider or arrows to seek. Drag either end of the selected bar to trim or use **Trim** to enter seconds. **In here** and **Out here** use the current playhead. An open end follows the length of the project. Trimming preserves keys outside the interval.
+- **Move** edits X, Y, Z, Roll and Yaw. **Crop** reframes a Camera within the project aspect ratio. Zoom is per shot, and X and Y move the framing at the playhead. The guide cycles through Side, Top and Front. The newest active Camera wins a cut. Active Nulls combine as parents. No fixed layer count is imposed.
+- Tap **Apply** to save the dock or **Cancel** to roll back its changes. The independent 3D layers use per-project app storage. The original pan, zoom and roll controls edit Camera 1. The app stores 3D layer edits separately from the main undo history.
+- CC presets no longer add automatic glow or RGB separation. Matrix-only colour edits bypass the spatial shader. HDR and clarity use local, bounded changes to avoid halos. The Blur and Glow controls remain available. The photo preview uses a larger decode target and avoids unnecessarily halving the resolution. The source still limits visible detail.
+- This development APK has its own app ID and signing key. Keep build 39 installed for its projects. Build from the repository root with `bash astra/build.sh`.
+
 ## Build 39
 
 Select the Null Camera timeline row and tap the diamond to add a manual key. Scrub to a new time and adjust pan, zoom or roll to write the next key. Tap a yellow marker to jump to it. Tap the diamond again at a key to remove it. These keys use the regular project history and apply to Main, PIP and export.
@@ -45,7 +55,7 @@ The bottom toolbar retains the existing action order and labels with larger icon
 
 Run `bash astra/build.sh` from the repository with JDK 21, Android platform 36 and build tools 36.0.0, Python 3, curl, OpenSSL and unzip. Downloads are pinned by digest. The script runs policy and storage checks, builds and signs the APK, verifies its signature, ZIP data, alignment, DEX integrity, original classes, control identifiers and media assets. The workflow also runs an Android 15 emulator smoke test. The historical Gradle module alone does not reproduce the Astra edition.
 
-The standalone development build uses application ID `com.aistudio.glowmation.astra6`, version code 39, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.
+The standalone development build uses application ID `com.aistudio.glowmation.astra7`, version code 40, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.
 
 ### Rebuilding when the gm-1.0 download is unavailable
 

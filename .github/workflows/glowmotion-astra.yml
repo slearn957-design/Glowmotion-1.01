@@ -35,7 +35,7 @@ jobs:
   smoke:
     needs: package
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v5
         with:
@@ -70,8 +70,8 @@ jobs:
           path: smoke/
           if-no-files-found: ignore
   publish:
-    if: startsWith(github.event.head_commit.message, 'Release Glowmotion Astra 1.4')
-    needs: package
+    if: startsWith(github.event.head_commit.message, 'Publish tested Astra build 40')
+    needs: [package, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -84,7 +84,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create astra-1.4 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Glowmotion Astra 1.4' --latest=false --prerelease \
-            --notes 'ARM64 edition of Glowmotion based on gm-1.0.29. Installs alongside the original editor with separate project storage. See astra/README.md on the release tag for the change list and verification scope.' \
+          gh release create astra-1.4-b40 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Glowmotion Astra 1.4 · Build 40' --latest=false --prerelease \
+            --notes 'ARM64 build 40. The camera dock stays below the canvas. Add separate Camera and Null tracks, trim their ranges and crop each shot. Updated edge handling for adjustments and filters. Installs separately from build 39. Keep the earlier app for its projects.' \
             'Glowmotion Astra 1.4.apk#Glowmotion Astra 1.4.apk'

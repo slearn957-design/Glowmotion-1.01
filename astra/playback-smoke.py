@@ -104,6 +104,7 @@ try:
     tap(side, '^Null$')
     parent = wait_for_panel('null', 'Jump', 'Side ▾')
     middle = camera_time(parent)
+    assert abs(middle-3)<.08, "Camera slider missed the midpoint"
     print("Camera and Null scrub times:", start_clock, middle, flush=True)
     assert any(n.get("content-desc")=="Camera playhead" for n in parent)
     assert all(any(n.get("text")==name for n in parent) for name in ("◀", "▶"))
@@ -115,9 +116,41 @@ try:
     assert abs(camera_time(back)-middle)<.025, "Null back button did not restore time"
     tap(back, '^Jump$')
     tap(parent, '^Side')
+    guide=wait_for_panel('guide-open','Side ▾','Jump ✓')
+    tap(guide, '^Side')
     top = wait_for_panel('null-top', 'Top ▾', 'Jump ✓')
     assert any('Jump ✓' in n.get('text', '') for n in top)
-    tap(top, '^Cancel$')
+    tap(top, '^Layers$')
+    dock = wait_for_panel("dock", "+ Camera", "+ Null")
+    video_bottom = max(int(re.findall(r'\d+',n.get('bounds'))[-1]) for n in panel
+                       if n.get("content-desc") in ("Main Video Preview Frame","Fullscreen Toggle Button"))
+    dock_top = next(int(re.findall(r'\d+',n.get('bounds'))[1]) for n in dock if n.get("text")=="Layers")
+    print("Preview bottom and visible dock top:",video_bottom,dock_top,flush=True)
+    assert dock_top>=video_bottom,"Dock covers the canvas"
+    tap(dock,r"^\+ Camera$")
+    second=wait_for_panel("two-cameras","Camera 2","Trim","Crop")
+    tap(second,"^▶$")
+    time.sleep(.4)
+    tap(second,"^Trim$")
+    cut=wait_for_panel("trim","In here","Out here","Set trim")
+    tap(cut,"^In here$")
+    tap(cut,"^Set trim$")
+    trimmed=wait_for_panel("trimmed","Camera 2","Crop")
+    tap(trimmed,"^Crop$")
+    crop=wait_for_panel("cam-crop","Crop zoom")
+    tap(crop,"^Crop zoom$")
+    framed=inspect("framed")
+    assert any(re.match("^[23][0-9]{2}%$",n.get("text","")) for n in framed), "Crop zoom unchanged"
+    tap(framed,"^Layers$")
+    layers=wait_for_panel("cam-layers","+ Null")
+    tap(layers,r"^\+ Null$")
+    another=wait_for_panel("two-nulls","Null 2")
+    tap(another,"^Apply$")
+    drawer=inspect("after-dock")
+    tap(drawer,"^Apply$")
+    applied=inspect("shot-rows")
+    assert shell("pidof",pkg)
+    print("Two cameras and two nulls added, independent trim, crop and Apply passed.",flush=True)
     assert any(n.get('text') in {'49', '50', '51'} for n in boosted), 'Glow slider did not change'
     assert any(n.get("text") and n.get("text").isdigit() and 950 <= int(n.get("text")) <= 1150
                for n in shifted), "Main depth did not change"
@@ -128,3 +161,5 @@ finally:
     (out / 'playback-crash.log').write_text(logs)
     print(logs[-2600:])
     shell('am', 'force-stop', pkg)
+import subprocess,sys
+subprocess.run([sys.executable, "astra/photo-smoke.py"], check=True)

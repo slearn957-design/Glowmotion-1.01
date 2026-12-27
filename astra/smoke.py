@@ -1,6 +1,6 @@
 """Fresh emulator only. Check Astra without touching an existing project."""
 import hashlib, os, re, time, subprocess, pathlib, xml.etree.ElementTree as ET
-pkg="com.aistudio.glowmation.astra6"
+pkg="com.aistudio.glowmation.astra7"
 out=pathlib.Path("smoke") / os.environ.get("ASTRA_CAPTURE_DIR", "")
 
 out.mkdir(exist_ok=True, parents=True)
@@ -43,12 +43,13 @@ def depth_slider(nodes):
 
 
 def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
-    path=f"/sdcard/Download/{title}.mp4"
+    photo=source.endswith(".png")
+    path=f"/sdcard/Download/{title}"+(".png" if photo else ".mp4")
     print(adb("push",source,path))
     shell("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+path)
     time.sleep(2)
     tap(editor,'^Add Media$|^Add Video$')
-    tap(inspect("sheet"),"^Primary Video$")
+    tap(inspect("sheet"),"^Photo / Image$" if photo else "^Primary Video$")
     picker=inspect("picker")
     if not any(title in str(n.attrib) for n in picker):
         tap(picker,"Show roots|Open navigation drawer|Show storage")

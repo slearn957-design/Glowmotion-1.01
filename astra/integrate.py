@@ -24,10 +24,10 @@ def add(path,body):
     with path.open('a') as out: out.write('\n'+body.strip()+'\n')
 
 main=app/'MainActivity.smali'
-change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra6')
-change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x27')
-change(app/'BuildConfig.smali','1.0.29','1.0.39')
-change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.39 (39) [Astra 1.4]')
+change(app/'BuildConfig.smali','com.aistudio.glowmation.vzedrf','com.aistudio.glowmation.astra7')
+change(app/'BuildConfig.smali','VERSION_CODE:I = 0x1d','VERSION_CODE:I = 0x28')
+change(app/'BuildConfig.smali','1.0.29','1.0.40')
+change(app/'GlowmotionApplication$Companion.smali','1.0.29 (29) [debug]','1.0.40 (40) [Astra 1.4]')
 supercall='invoke-super {p0, p1}, Landroidx/activity/ComponentActivity;->onCreate(Landroid/os/Bundle;)V'
 change(main,supercall,supercall+'\n    invoke-static {p0}, '+preview+'->init(Landroid/content/Context;)V')
 add(main,"""
@@ -625,8 +625,8 @@ for kind,base,ctx,instance,key in [('CcPreset',0,2,'p0',3),('LutFilter',1,3,'v0'
     invoke-static {{v{base},v{ctx},v{key}}}, Lcom/example/astra/FilterSamples;->pick(Landroid/graphics/Bitmap;Landroid/content/Context;Ljava/lang/String;)Landroid/graphics/Bitmap;
     move-result-object v{base}''')
 
-# Rebalance just the eight built-in CC looks. The original glow and detail
-# controls, custom presets and saved adjustments keep their full range.
+# Presets adjust tone and local contrast. Spatial Blur, Glow and RGB shift
+# are opt-in controls, so a preset alone cannot add a halo to text.
 import struct
 looks=utils/'AdjustmentLookPreset.smali'
 txt=looks.read_text()
@@ -641,7 +641,7 @@ for i in reversed(range(8)):
     assert f'"CC{i+1}"' in txt[pos:sites[i+1].start()]
     base=int(sites[i][1])
     ops=[]
-    for offset,val in zip((8,9,12,13,15,20),values[i]):
+    for offset,val in zip((8,9,12,13,14,15,20),values[i][:3]+(0,0,0,values[i][5])):
         bits=struct.unpack('<I',struct.pack('<f',val))[0]
         ops.append(f'    const v{base+offset}, 0x{bits:x}')
     txt=txt[:pos]+'\n'.join(ops)+'\n'+txt[pos:]
@@ -700,3 +700,9 @@ import camera_keys
 camera_keys.install(ui, utils, change, add)
 import live_preview
 live_preview.install(ui, change)
+
+import layer_rows
+layer_rows.install(ui, change, add)
+
+import detail
+detail.install(utils, ui, change)

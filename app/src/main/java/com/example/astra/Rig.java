@@ -26,6 +26,75 @@ public final class Rig {
         }
     }
     final Track[] tracks={new Track(),new Track(),new Track(),new Track()};
+    // Half-open trim ranges retain the original key times, so extending a
+    // trimmed clip restores its animation. An open end follows project length.
+    static final int END=Integer.MAX_VALUE;
+    static final class Layer {
+        final boolean camera;
+        final int number;
+        final Track track;
+        int start=0,end=END,crop=100;
+        Layer(boolean camera,int number,Track track){
+            this.camera=camera;this.number=number;this.track=track;
+        }
+        String label(){return (camera?"Camera":"Null")+(number==1?"":" "+number);}
+        boolean active(int t){return start<=t&&t<end;}
+        int out(int duration){return Math.min(end,duration);}
+        boolean trim(int a,int b,int duration){
+            if(a<0||b>duration||b<=a)return false;
+            start=a;end=b==duration?END:b;
+            return true;
+        }
+        Layer copy(){
+            Layer l=new Layer(camera,number,new Track());
+            l.start=start;l.end=end;l.crop=crop;l.track.putAll(track);return l;
+        }
+    }
+    final List<Layer> layers=new ArrayList<>();
+    int nextCam=1,nextNull=1;
+    boolean configured;
+    Rig(){addLayer(true,0);addLayer(false,0);}
+    synchronized Layer addLayer(boolean camera,int start){
+        int index=camera?nextCam++:nextNull++;
+        Track t=index==1?tracks[camera?0:1]:new Track();
+        Layer l=new Layer(camera,index,t);l.start=Math.max(0,start);layers.add(l);return l;
+    }
+    synchronized void clearLayers(){
+        layers.clear();tracks[0].clear();tracks[1].clear();nextCam=nextNull=1;
+    }
+    synchronized List<Layer> snapshot(){
+        ArrayList<Layer> result=new ArrayList<>();
+        for(Layer l:layers)result.add(l.copy());
+        return result;
+    }
+    synchronized void restore(List<Layer> original,int cameras,int nulls){
+        clearLayers();nextCam=cameras;nextNull=nulls;
+        layers.addAll(original);
+        for(Layer l:layers)if(l.number==1)tracks[l.camera?0:1]=l.track;
+    }
+    synchronized Layer cameraAt(int time){
+        for(int i=layers.size()-1;i>=0;i--){
+            Layer l=layers.get(i);
+            if(l.camera && l.active(time))return l;
+        }
+        return null;
+    }
+    // A camera cut chooses a single view. Active Nulls form a chain of
+    // independent parents. Never mix the previous shot's position into a cut.
+    private final float[] combined=new float[5];
+    synchronized float[] parentAt(int t){
+        Arrays.fill(combined,0f);
+        for(int i=0;i<layers.size();i++){
+            Layer l=layers.get(i);if(l.camera||!l.active(t)||l.track.isEmpty())continue;
+            double a=Math.toRadians(combined[3]);
+            float dx=l.track.at(t,0),dy=l.track.at(t,1);
+            combined[0]+=dx*Math.cos(a)-dy*Math.sin(a);
+            combined[1]+=dx*Math.sin(a)+dy*Math.cos(a);
+            for(int k=2;k<5;k++)combined[k]+=l.track.at(t,k);
+        }
+        return combined;
+    }
+    private final Track identity=new Track();
     final Map<String,Track> planes=new LinkedHashMap<>();
     synchronized Track plane(String key){return planes.computeIfAbsent(key,k->new Track());}
     private static SharedPreferences prefs;
@@ -38,30 +107,65 @@ public final class Rig {
         r=new Rig();
         if(prefs!=null && id!=null){
             try{
-                JSONArray all=new JSONArray(prefs.getString(id,"[]"));
-                for(int i=0;i<all.length();i++){
-                    JSONArray v=all.getJSONArray(i);
-                    float[] p=new float[5];
-                    for(int j=0;j<5;j++)p[j]=(float)v.optDouble(j+3,0);
-                    (v.get(0) instanceof String ? r.plane(v.getString(0)) : r.tracks[v.getInt(0)]).put(v.getInt(1),new Key(p,v.getBoolean(2)));
-                }
+                r.read(new JSONArray(prefs.getString(id,"[]")));
             }catch(JSONException|IndexOutOfBoundsException corrupt){r=new Rig();}
         }
         cache.put(id,r);return r;
     }
-    synchronized void save(String id){
+    synchronized void read(JSONArray all)throws JSONException {
+        for(int i=0;i<all.length();i++){
+            JSONArray v=all.getJSONArray(i);
+            if(v.opt(0) instanceof Boolean){
+                clearLayers();configured=true;
+                for(int j=1;j<v.length();j++){
+                    JSONArray a=v.getJSONArray(j);
+                    boolean camera=a.getBoolean(0);int n=a.getInt(1);
+                    Track tr=n==1?tracks[camera?0:1]:new Track();
+                    Layer l=new Layer(camera,n,tr);
+                    l.start=a.getInt(2);l.end=a.getInt(3);l.crop=a.optInt(4,100);
+                    JSONArray keys=a.getJSONArray(5);
+                    for(int k=0;k<keys.length();k++)readKey(keys.getJSONArray(k),tr,0);
+                    if(camera)nextCam=Math.max(nextCam,n+1);
+                    else nextNull=Math.max(nextNull,n+1);
+                    layers.add(l);
+                }
+            }else{
+                Track tr=v.get(0) instanceof String ? plane(v.getString(0)) : tracks[v.getInt(0)];
+                readKey(v,tr,1);
+                if(tr==tracks[0]||tr==tracks[1])configured=true;
+            }
+        }
+    }
+    static void readKey(JSONArray v,Track track,int offset)throws JSONException {
+        float[] p=new float[5];
+        for(int j=0;j<5;j++)p[j]=(float)v.optDouble(j+offset+2,0);
+        track.put(v.getInt(offset),new Key(p,v.getBoolean(offset+1)));
+    }
+    static void storeKeys(JSONArray all,Object id,Track tr){
+        for(Map.Entry<Integer,Key> k:tr.entrySet()){
+            JSONArray v=new JSONArray();
+            if(id!=null)v.put(id);
+            v.put(k.getKey()).put(k.getValue().jump);
+            for(float f:k.getValue().p)v.put(Float.valueOf(f));
+            all.put(v);
+        }
+    }
+    synchronized JSONArray encode(){
         JSONArray all=new JSONArray();
-        for(int i=0;i<4;i++)for(Map.Entry<Integer,Key> k:tracks[i].entrySet()){
-            JSONArray v=new JSONArray().put(i).put(k.getKey()).put(k.getValue().jump);
-            for(float f:k.getValue().p)v.put(Float.valueOf(f));
-            all.put(v);
+        if(configured){
+            JSONArray block=new JSONArray().put(true);
+            for(Layer l:layers){
+                JSONArray keys=new JSONArray();storeKeys(keys,null,l.track);
+                block.put(new JSONArray().put(l.camera).put(l.number).put(l.start).put(l.end).put(l.crop).put(keys));
+            }
+            all.put(block);
         }
-        for(Map.Entry<String,Track> e:planes.entrySet())for(Map.Entry<Integer,Key> k:e.getValue().entrySet()){
-            JSONArray v=new JSONArray().put(e.getKey()).put(k.getKey()).put(k.getValue().jump);
-            for(float f:k.getValue().p)v.put(Float.valueOf(f));
-            all.put(v);
-        }
-        prefs.edit().putString(id,all.toString()).apply();
+        for(int i=configured?2:0;i<4;i++)storeKeys(all,i,tracks[i]);
+        for(Map.Entry<String,Track> e:planes.entrySet())storeKeys(all,e.getKey(),e.getValue());
+        return all;
+    }
+    synchronized void save(String id){
+        if(prefs!=null)prefs.edit().putString(id,encode().toString()).apply();
     }
     static int ms(float seconds){return Math.max(0,Math.round(seconds*1000));}
     public static boolean hasPlane(String id, String clipId) {
@@ -82,7 +186,7 @@ public final class Rig {
         Rig r=load(id);
         synchronized(r){
             int t=ms(time);
-            Track cam=r.tracks[0],parent=r.tracks[1],plane=r.planes.get(type);
+            Track plane=r.planes.get(type);
             if (!cameraEnabled) {
                 if (axis == 2 && plane != null) {
                     double depth = Math.max(1, 1000 + plane.at(t, 2));
@@ -91,12 +195,18 @@ public final class Rig {
                 return axis == 2 ? 1f : 0f;
             }
             if(plane==null)plane=r.tracks[2];
-            float roll=parent.at(t,3);
+            Layer shot=r.cameraAt(t);
+            Track cam=shot==null?r.identity:shot.track;
+            // Manual pan, zoom and roll belong to the first camera.
+            if(shot==null||shot.number!=1)base=axis==2?1:0;
+            if(shot!=null && axis==2)base*=shot.crop*.01f;
+            float[] parent=r.parentAt(t);
+            float roll=parent[3];
             if(axis==3)return base-roll-cam.at(t,3)+plane.at(t,3);
-            double a=Math.toRadians(roll),yaw=Math.toRadians(cam.at(t,4)+parent.at(t,4));
-            double x=plane.at(t,0)-parent.at(t,0)-cam.at(t,0)*Math.cos(a)+cam.at(t,1)*Math.sin(a);
-            double y=plane.at(t,1)-parent.at(t,1)-cam.at(t,0)*Math.sin(a)-cam.at(t,1)*Math.cos(a);
-            double z=1000+plane.at(t,2)-cam.at(t,2)-parent.at(t,2);
+            double a=Math.toRadians(roll),yaw=Math.toRadians(cam.at(t,4)+parent[4]);
+            double x=plane.at(t,0)-parent[0]-cam.at(t,0)*Math.cos(a)+cam.at(t,1)*Math.sin(a);
+            double y=plane.at(t,1)-parent[1]-cam.at(t,0)*Math.sin(a)-cam.at(t,1)*Math.cos(a);
+            double z=1000+plane.at(t,2)-cam.at(t,2)-parent[2];
             double depth=z*Math.cos(yaw)+x*Math.sin(yaw);
             if(depth<=1)return axis==0?1000000f:axis==2?.1f:0;
             if(axis==2)return (float)Math.min(10,Math.max(.1,base*1000/depth));

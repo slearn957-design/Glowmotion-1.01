@@ -34,8 +34,8 @@ public class DeviceChecks {
             Object params=call(look,"getBaseParams");
             close((float)call(params,"getBlur"),0);
             float bloom=(float)call(params,"getBloom");
-            if(!(bloom>=0 && bloom<=20))throw new AssertionError(key+" bloom "+bloom);
-            if((float)call(params,"getRgbShift")>10) throw new AssertionError(key);
+            if(bloom!=0)throw new AssertionError(key+" bloom "+bloom);
+            if((float)call(params,"getRgbShift")!=0) throw new AssertionError(key);
             System.out.println(key+" bloom="+bloom+" radius="+call(params,"getGlowRadius"));
         }
         if(portraitCount!=4 || !(boolean)portrait.invoke(null,"lut:tokyo neon") ||
@@ -111,6 +111,25 @@ public class DeviceChecks {
         close((float)call(call(s,"computeMainTransforms","another"),"getScale"),1f);
         System.out.println("Per-layer depth with Camera disabled passed");
         System.out.println("Camera depth, Null parent, interpolation and jump checks passed");
+        // Serialize a non-default, cropped shot and a separate, trimmed null.
+        Method add=rig.getDeclaredMethod("addLayer",boolean.class,int.class);add.setAccessible(true);
+        Object second=add.invoke(project,true,500), next=add.invoke(project,false,750);
+        Class<?> shot=second.getClass();
+        Method trim=shot.getDeclaredMethod("trim",int.class,int.class,int.class);trim.setAccessible(true);
+        Field crop=shot.getDeclaredField("crop");crop.setAccessible(true);crop.set(second,175);
+        trim.invoke(second,600,1700,3000);
+        trim.invoke(next,800,1900,3000);
+        Field configured=rig.getDeclaredField("configured");configured.setAccessible(true);configured.set(project,true);
+        Method encode=rig.getDeclaredMethod("encode");encode.setAccessible(true);Object json=encode.invoke(project);
+        Object other=load.invoke(null,"reopened");
+        Method read=rig.getDeclaredMethod("read",json.getClass());read.setAccessible(true);
+        read.invoke(other,json);
+        Field list=rig.getDeclaredField("layers");list.setAccessible(true);
+        if(((List<?>)list.get(other)).size()!=4)throw new AssertionError("Missing shot rows");
+        Method projection=rig.getMethod("project",String.class,float.class,String.class,int.class,float.class,boolean.class);
+        close((float)projection.invoke(null,"reopened",1f,"other",2,1f,true),1.75f);
+        close((float)projection.invoke(null,"reopened",1.70f,"other",2,1f,true),2f);
+        System.out.println("Multiple cameras, independent Nulls, trim and crop persistence passed");
         // Exercise the actual player state and compiled calls in the signed DEX.
         Object camera=Class.forName(ui+"VideoEditorState").getConstructor().newInstance();
         call(camera,"setProjectId","manual-keys");
