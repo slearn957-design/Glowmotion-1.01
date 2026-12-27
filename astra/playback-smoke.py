@@ -13,6 +13,17 @@ def timestamp(nodes):
     return int(minutes) * 60 + float(seconds)
 
 
+def wait_for_panel(name, *labels):
+    # On a video, the first accessibility dump can still describe the
+    # underlying drawer while the Camera dialog is opening. Don't tap twice.
+    for attempt in range(4):
+        nodes = inspect(name if attempt == 0 else f"{name}-retry-{attempt}")
+        if all(any(n.get('text') == label or n.get('content-desc') == label
+                   for n in nodes) for label in labels):
+            return nodes
+    raise AssertionError(f'{name}: timed out waiting for {labels}')
+
+
 def toolbar(nodes, label, direction):
     w, h = map(int, re.findall(r'\d+', shell('wm', 'size'))[-2:])
     for i in range(5):
@@ -82,15 +93,15 @@ try:
     toolbar(tools, 'Null Camera', 'right')
     panel = inspect('camera-panel')
     tap(panel, 'XYZ & jump')
-    side = inspect('camera-side')
+    side = wait_for_panel('camera-side', '+ Key', 'Camera playhead', 'Null')
     tap(side, r'^\+ Key$')
     tap(side, '^Camera playhead$')
     time.sleep(.5)
     tap(side, '^Null$')
-    parent = inspect('null')
+    parent = wait_for_panel('null', 'Jump', 'Side ▾')
     tap(parent, '^Jump$')
     tap(parent, '^Side')
-    top = inspect('null-top')
+    top = wait_for_panel('null-top', 'Top ▾', 'Jump ✓')
     assert any('Jump ✓' in n.get('text', '') for n in top)
     tap(top, '^Cancel$')
     assert any(n.get('text') in {'49', '50', '51'} for n in boosted), 'Glow slider did not change'
