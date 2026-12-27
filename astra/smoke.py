@@ -11,11 +11,13 @@ def adb(*args, check=True):
 def shell(*args): return adb("shell",*args).decode().strip()
 def inspect(name):
     time.sleep(1.25)
-    (out/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
     shell("uiautomator","dump","/sdcard/tree.xml")
     xml=shell("cat","/sdcard/tree.xml")
     (out/(name+".xml")).write_text(xml)
+    # Wait for the current accessibility state before capturing the pixels.
+    # Deferred video redraws can otherwise show the previous slider value.
     nodes=list(ET.fromstring(xml).iter("node"))
+    (out/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
     print(name, [n.get('text') or n.get('content-desc') for n in nodes if n.get('text') or n.get('content-desc')][:40],flush=True)
     if any((node.get('text') or '').lower() == 'got it' and node.get('package') in ('android','com.android.systemui') for node in nodes):
         tap(nodes, "^Got it$")
@@ -30,6 +32,15 @@ def tap(nodes, label):
             shell("input","tap",str((x+x1)//2),str((y+y1)//2))
             return
     raise AssertionError("Control missing: "+label)
+
+def depth_slider(nodes):
+    # Ignore the identically named label and check the actual touch target.
+    slider = next(n for n in nodes if n.get('content-desc') == 'Z Position')
+    x, _, right, _ = map(int, re.findall(r'\d+', slider.get('bounds')))
+    width = int(re.findall(r'\d+', shell('wm', 'size'))[-2])
+    assert right - x > width * .45, f"Z slider too narrow: {right - x} on {width}"
+    return [slider]
+
 
 def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     path=f"/sdcard/Download/{title}.mp4"

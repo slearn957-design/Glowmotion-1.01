@@ -86,6 +86,9 @@ public final class DepthRow implements Function1<Context, View> {
 
         Controls(Context context) {
             super(context);
+            // A wrap-content AndroidView measures a weighted SeekBar at its
+            // intrinsic width, which leaves almost no travel after padding.
+            setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
             setGravity(Gravity.CENTER_VERTICAL);
             setPadding(Studio.dp(context, 6), 0, Studio.dp(context, 6), 0);
             TextView label = new TextView(context);
@@ -114,7 +117,6 @@ public final class DepthRow implements Function1<Context, View> {
                 }
                 @Override public void onStopTrackingTouch(SeekBar bar) {
                     dragging = false;
-
                 }
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                     if (!fromUser || rig == null || clipId == null) return;
@@ -132,6 +134,16 @@ public final class DepthRow implements Function1<Context, View> {
                     Studio.get(editor, "astraRefresh");
                 }
             });
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            // Compose can remeasure interoperating views with an upper bound.
+            // Keep the rail full width even in that pass, respecting the drawer.
+            if (MeasureSpec.getMode(widthSpec) == MeasureSpec.AT_MOST) {
+                widthSpec = MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthSpec), MeasureSpec.EXACTLY);
+            }
+            super.onMeasure(widthSpec, heightSpec);
         }
 
         void bind(Object state) {
