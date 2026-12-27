@@ -1,8 +1,11 @@
 """Use a disposable emulator, with only the generated test clip on disk."""
-import re,sys,time,pathlib,subprocess
-from smoke import adb, shell, inspect, tap, editor, pkg, out
+import re,sys,time,subprocess
+from smoke import adb, shell, inspect, tap, pkg, out, load_clip
 
-from smoke import load_clip
+def depth_control(nodes):
+    # Both the label and the SeekBar say "Z Position". Tap only the slider.
+    return [next(n for n in nodes if n.get("content-desc") == "Z Position")]
+
 
 def seek(nodes):
     w,h=map(int,re.findall(r'\d+',shell("wm","size"))[-2:])
@@ -41,15 +44,14 @@ try:
     pip=inspect("pip-portrait")
     tap(pip,"^Move$")
     move=inspect("pip-move")
-    assert any(n.get("content-desc")=="Z Position" for n in move)
-    tap(move,"^Z Position$")
+    tap(depth_control(move), "^Z Position$")
     moved=inspect("pip-depth")
     assert any(re.fullmatch(r"-?[1-9][0-9]*", n.get("text","")) for n in moved)
     tap(moved,"^Discard$")
     tap(inspect("pip-depth-discarded"),"^Move$")
     reset=inspect("pip-move-reopened")
     assert any(n.get("text")=="0" for n in reset)
-    tap(reset,"^Z Position$")
+    tap(depth_control(reset), "^Z Position$")
     tap(inspect("pip-depth-again"),"^Apply$")
     pip=inspect("pip-depth-applied")
     tap(pip,"^Crop$")

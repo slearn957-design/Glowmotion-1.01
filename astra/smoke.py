@@ -1,7 +1,6 @@
 """Fresh emulator only. Check Astra without touching an existing project."""
-import re, time, subprocess, pathlib, xml.etree.ElementTree as ET
+import hashlib, os, re, time, subprocess, pathlib, xml.etree.ElementTree as ET
 pkg="com.aistudio.glowmation.astra5"
-import os
 out=pathlib.Path("smoke") / os.environ.get("ASTRA_CAPTURE_DIR", "")
 
 out.mkdir(exist_ok=True, parents=True)
@@ -11,7 +10,7 @@ def adb(*args, check=True):
 
 def shell(*args): return adb("shell",*args).decode().strip()
 def inspect(name):
-    time.sleep(1.7)
+    time.sleep(1.25)
     (out/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
     shell("uiautomator","dump","/sdcard/tree.xml")
     xml=shell("cat","/sdcard/tree.xml")
@@ -52,29 +51,40 @@ def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     return loaded
 
 print("Device ABIs",shell("getprop","ro.product.cpu.abilist"),flush=True)
-install=adb("install","-r","out/Glowmotion Astra 1.4.apk",check=False).decode()
-print(install,flush=True)
-assert "Success" in install
+apk = pathlib.Path("out/Glowmotion Astra 1.4.apk")
+# All suites share a disposable emulator. Only skip repeat installs if its
+# installed base APK matches this exact signed artifact.
+base = adb("shell", "pm", "path", pkg, check=False).decode().strip().removeprefix("package:")
+reuse = (base.startswith("/data/app/") and base.endswith("/base.apk") and
+         shell("sha256sum", base).split()[0] == hashlib.sha256(apk.read_bytes()).hexdigest())
+if not reuse:
+    install = adb("install", "-r", str(apk), check=False).decode()
+    print(install, flush=True)
+    assert "Success" in install
+else:
+    shell("am", "force-stop", pkg)
 shell("settings","put","secure","immersive_mode_confirmations","confirmed")
 adb("logcat","-c")
 try:
     print(shell("am","start","-W","-n",pkg+"/com.example.MainActivity"))
     time.sleep(4)
     home=inspect("home")
-    tap(home,"Preview.*Detail|Preview.*Balanced")
-    tap(inspect("modes"),"Smooth")
-    home=inspect("smooth")
-    tap(home,"Preview.*Smooth")
-    tap(inspect("choices"),"Detail")
-    tap(inspect("detail"),"Video to GIF")
-    inspect("gif")
-    shell("input","keyevent","4")
-    tap(inspect("back"),"^Create Project$|^Create New Project$")
+    if not reuse:
+        tap(home,"Preview.*Detail|Preview.*Balanced")
+        tap(inspect("modes"),"Smooth")
+        home=inspect("smooth")
+        tap(home,"Preview.*Smooth")
+        tap(inspect("choices"),"Detail")
+        tap(inspect("detail"),"Video to GIF")
+        inspect("gif")
+        shell("input","keyevent","4")
+        home = inspect("back")
+    tap(home,"^Create Project$|^Create New Project$")
     tap(inspect("new"),"^Create$")
     time.sleep(3)
     editor=inspect("editor")
     assert any('export' in (n.get('text','')+n.get('content-desc','')).lower() for n in editor)
-    print("Android 15 start, preview selector, GIF chooser and editor entry passed.")
+    print("Android 15 editor opened in a fresh project.", flush=True)
 finally:
     logs=adb("logcat","-d","-b","crash",check=False).decode(errors="replace")
     print(logs[-3400:])
