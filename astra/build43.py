@@ -99,3 +99,42 @@ for name in ('EditorBottomBar','EditorTopBar','EditorScreen','EditorTimelineSequ
     s=re.sub(r'    const-wide (v\d+), 0xff(101113|1b1d20|202226|17191c|121315|1b1c1f|181a1d|1a1c1f)L',lambda m:'    invoke-static {}, '+shots+'->surface()J\n    move-result-wide '+m[1],s)
     path.write_text(s)
 print('B43 editor, time bounds, system palette and MP4/WebM rates integrated')
+# The ruler's scissors, trash and key buttons must resolve the selected shot
+# before the older callbacks attempt to use the last selected media.
+s=st.read_text()
+for fn,action in (('performDelete','Delete'),('performSplit','Split'),('toggleOrUpdateKeyframe','Key')):
+    a=s.index('.method public final '+fn+'(')
+    b=s.index('    move-object/from16 v0, p0',a)
+    assert b<s.index('.end method',a)
+    s=s[:b]+f"""    move-object/from16 v0, p0
+    const-string v1, "{action}"
+    invoke-static {{v0,v1}}, {shots}->command({editor}Ljava/lang/String;)Z
+    move-result v1
+    if-eqz v1, :standard_action
+    return-void
+    :standard_action
+"""+s[b:]
+st.write_text(s)
+# Only the actual selected overlay may read transient gesture state. Reusing it
+# for the first visible overlay moves that overlay on top of the previous one.
+screen=ui/'EditorScreenKt.smali'
+s=screen.read_text()
+a=s.index('    :cond_14e\n    invoke-virtual {v1}, '+state+'->getActiveOverlayClip()')
+b=s.index('    :goto_fa\n',a)
+screen.write_text(s[:a]+'    :cond_14e\n    move-object/from16 v0, v33\n'+s[b:])
+# Old unscoped keyframes only have a unique target on a single-clip track.
+spec=utils/'Media3VideoExporter$LayerExportSpec.smali'
+replace(spec,'.super Ljava/lang/Object;','.super Ljava/lang/Object;\n.implements Lcom/example/astra/Shots$Source;')
+s=exp.read_text()
+a=s.index('.method public final evaluateLayerTransformAtTime')
+b=s.index('    if-eqz v12, :cond_2',a)
+assert b<s.index('.end method',a)
+s=s[:b]+s[b:].replace('    if-eqz v12, :cond_2',"""    if-nez v12, :key_has_id
+    invoke-virtual {v2}, Lcom/example/utils/Media3VideoExporter$ExportConfig;->getLayers()Ljava/util/List;
+    move-result-object v12
+    invoke-static {v1,v12}, Lcom/example/astra/Shots;->unbound(Lcom/example/astra/Shots$Source;Ljava/util/List;)Z
+    move-result v12
+    if-nez v12, :cond_2
+    goto :cond_1
+    :key_has_id""",1)
+exp.write_text(s)

@@ -85,9 +85,9 @@ public class ExportProbe {
         Object progress=proxy("kotlin.jvm.functions.Function2",(o,m,a)->unit);
         File out=new File(root,file);
         Object started=fn.invoke(instance,ctx,source,out,config,meta,proj,w,h,0f,"qa43",null,pause,progress,continuation);
-        Object status=started instanceof Boolean ? started:result.get(9,TimeUnit.MINUTES);
+        Object status=started instanceof Enum<?> ? started:result.get(9,TimeUnit.MINUTES);
         System.out.println("Glowmotion MP4 compositor result "+status+", bytes="+out.length());
-        if(!Boolean.TRUE.equals(status)||out.length()<800)throw new AssertionError(status);
+        if(!"SUCCESS".equals(String.valueOf(status))||out.length()<800)throw new AssertionError(status);
     }
     static Bitmap card(int w,int h,int argb){
         Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);b.eraseColor(argb);return b;
@@ -97,6 +97,9 @@ public class ExportProbe {
         photo("main",card(w,h,Color.BLACK),"main",0,1,0,0,1);
         photo("clipA",card(120,120,0xffff2020),"overlay",0,.75f,-75,0,.6f);
         photo("clipB",card(120,120,0xff18eaf5),"overlay",.25f,.75f,75,0,.6f);
+        // Unassigned legacy keyframes must never collapse two overlays to one location.
+        key(null,0,0,0,.6f,0,1);
+        key(null,1,0,0,.6f,0,1);
         export("timing.mp4",false);
         MediaExtractor extractor=new MediaExtractor();
         String path=new File(root,"timing.mp4").getPath();extractor.setDataSource(path);

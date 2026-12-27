@@ -18,6 +18,22 @@ public final class Shots {
         void astraRefresh();
         float getTotalProjectDuration();
     }
+    public interface Source {
+        String getTrackType();
+    }
+    public static boolean unbound(Source layer,List<?> all){
+        int count=0;
+        for(Object obj:all)if(layer.getTrackType().equals(((Source)obj).getTrackType()) && ++count>1)return false;
+        return true;
+    }
+    public static boolean command(CameraKeys.Editor e,String name){
+        if(!selected(e)){
+            // Never let the old "delete null camera" fallback erase an unselected rig.
+            return "Delete".equals(name) && e.getSelectedTrackType()==null && e.getHasNullLayer()
+                && get(e,"getSelectedClipId")==null;
+        }
+        return action(e,name);
+    }
     public interface Timed {
         float getStartSecs();
         float getDurationSecs();
@@ -97,6 +113,17 @@ public final class Shots {
                 if(next<0)warn("The next range is occupied. Trim first.");
                 else {select(e,r,next); e.setCurrentTimeSecs(r.layers.get(next).start/1000f);}
                 break;
+            case "Split":
+                int right=r.splitLayer(i,t,d);
+                if(right<0)warn("Place the playhead inside the layer");else select(e,r,right);
+                break;
+            case "Key":
+                if(!l.active(t)){warn("Move the playhead into this layer");break;}
+                synchronized(r){
+                    if(l.track.containsKey(t))l.track.remove(t);
+                    else l.track.put(t,new Rig.Key(l.camera&&l.track.isEmpty()?new float[]{0,0,-5,0,0}:l.track.pose(t),false));
+                }
+                select(e,r,i);break;
             case "Trim":
                 if(a!=null)trim(a,e,r,l,d,t);
                 break;

@@ -13,6 +13,13 @@ src="app/src/main/java/com/example/astra"
 download() {
     if [[ -n "${ASTRA_CACHE:-}" && -f "$ASTRA_CACHE/$1" ]]; then
         cp "$ASTRA_CACHE/$1" "$tmp/$1"
+    elif [[ "$2" == https://repo.maven.apache.org/maven2/* ]]; then
+        suffix="${2#https://repo.maven.apache.org/maven2/}"
+        for mirror in https://maven-central.storage-download.googleapis.com/maven2 https://repo.maven.apache.org/maven2 https://repo1.maven.org/maven2; do
+            if curl --fail --silent --show-error --location --retry 2 "$mirror/$suffix" --output "$tmp/$1" &&
+                 echo "$3  $tmp/$1" | sha256sum --check; then return; fi
+        done
+        echo "Pinned download failed for $1"; exit 1
     else
         curl --fail --silent --show-error --location --retry 3 "$2" --output "$tmp/$1"
     fi
