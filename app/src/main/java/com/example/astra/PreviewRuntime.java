@@ -41,7 +41,7 @@ public final class PreviewRuntime {
     public static int frameHeight() { return PreviewPolicy.shortSide(mode()); }
     // Keep Detail's higher ceiling. The retriever fits within the input
     // dimensions, so a 144p source is never enlarged to a 1080p bitmap.
-    public static int pausedHeight() { return Math.max(1080,frameHeight()); }
+    public static int pausedHeight() { return Math.max(1440,frameHeight()); }
     // Smooth playback can reuse a frame. A paused playhead must address the original timestamp.
     public static long stepUs(boolean playing) {
         if (!playing) return 1L;
@@ -63,7 +63,16 @@ public final class PreviewRuntime {
         int height = side >= 720 ? width : side;
         try {
             Bitmap image = null;
-            if (Build.VERSION.SDK_INT >= 27) {
+            // Prefer exact native-resolution frame decode for canvas previews (>= 1080)
+            // so Android 15 OEM decoders never soften/downscale via getScaledFrameAtTime.
+            if (side >= 1080) {
+                try {
+                    image=decoder.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST);
+                    if (image == null)
+                        image=decoder.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                } catch (RuntimeException ignored) { /* Fallback to scaled path below. */ }
+            }
+            if (image == null && Build.VERSION.SDK_INT >= 27) {
                 try {
                     image=decoder.getScaledFrameAtTime(timeUs,MediaMetadataRetriever.OPTION_CLOSEST,width,height);
                     if (image == null)

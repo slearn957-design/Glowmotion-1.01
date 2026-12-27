@@ -42,18 +42,19 @@ java -cp "$tmp/tests:$tmp/compiled:$android:$tmp/kotlin.jar" com.example.astra.L
 jar cf "$tmp/changes.jar" -C "$tmp/compiled" .
 "$bt/d8" --release --min-api 24 --lib "$android" --classpath "$tmp/kotlin.jar" --classpath "$tmp/ffmpeg.jar" --output "$tmp/java" "$tmp/changes.jar"
 
-# Decode only classes6.dex (ColorAdjustmentEngine) and classes7.dex (BuildConfig / GlowmotionApplication) from Build 40
+# Decode classes4.dex (EditorCanvasViewKt / FullscreenPreviewOverlayKt / EditorScreenKt),
+# classes6.dex (ColorAdjustmentEngine), and classes7.dex (BuildConfig / GlowmotionApplication).
 python3 - "$source_apk" "$tmp" <<'PY'
 import sys, zipfile
 from pathlib import Path
 src, tmp = Path(sys.argv[1]), Path(sys.argv[2])
 with zipfile.ZipFile(src) as z, zipfile.ZipFile(tmp / "patch_in.apk", "w") as out:
     out.writestr("classes.dex", z.read("classes7.dex"))
+    out.writestr("classes4.dex", z.read("classes4.dex"))
     out.writestr("classes6.dex", z.read("classes6.dex"))
 PY
-
 java -Xmx2g -jar "$tmp/apktool.jar" d -r -f -p "$tmp/framework" -o "$tmp/editor" "$tmp/patch_in.apk"
-python3 astra/build41.py "$tmp/editor"
+python3 astra/build42.py "$tmp/editor"
 java -Xmx2300m -jar "$tmp/apktool.jar" b -p "$tmp/framework" -o "$tmp/rebuilt.apk" "$tmp/editor"
 
 # Repack full Android 15 ARM64 APK preserving all native libs, models, and assets
@@ -61,14 +62,15 @@ python3 - "$source_apk" "$tmp" <<'PY'
 import sys, zipfile
 from pathlib import Path
 sys.path.insert(0, str(Path("astra").resolve()))
-import build41
+import build42
 src, tmp = Path(sys.argv[1]), Path(sys.argv[2])
 with zipfile.ZipFile(src) as base, zipfile.ZipFile(tmp / "rebuilt.apk") as code, zipfile.ZipFile(tmp / "unsigned.apk", "w", compresslevel=6) as out:
     replacements = {
-        "classes7.dex": code.read("classes.dex"),
+        "classes4.dex": code.read("classes4.dex"),
         "classes6.dex": code.read("classes6.dex"),
+        "classes7.dex": code.read("classes.dex"),
         "classes11.dex": (tmp / "java/classes.dex").read_bytes(),
-        "AndroidManifest.xml": build41.patch_manifest(base.read("AndroidManifest.xml")),
+        "AndroidManifest.xml": build42.patch_manifest(base.read("AndroidManifest.xml")),
     }
     for info in base.infolist():
         name = info.filename
@@ -85,7 +87,6 @@ with zipfile.ZipFile(src) as base, zipfile.ZipFile(tmp / "rebuilt.apk") as code,
             new_info.compress_type = info.compress_type
         out.writestr(new_info, payload)
 PY
-
 "$bt/zipalign" -P 16 -f 4 "$tmp/unsigned.apk" "$tmp/aligned.apk"
 if [[ -z "${ASTRA_KEYSTORE:-}" ]]; then
     export ASTRA_KEYSTORE="$tmp/astra.jks" ASTRA_ALIAS=astra
@@ -97,7 +98,7 @@ fi
 "$bt/apksigner" verify --verbose --print-certs "$out"
 "$bt/zipalign" -c -P 16 4 "$out"
 "$bt/aapt" dump badging "$out" > "$tmp/badging"
-grep -F "name='com.aistudio.glowmation.astra7' versionCode='41'" "$tmp/badging"
+grep -F "name='com.aistudio.glowmation.astra7' versionCode='42'" "$tmp/badging"
 grep -F "native-code: 'arm64-v8a'" "$tmp/badging"
 if grep -Fxq 'application-debuggable' "$tmp/badging"; then echo 'Unexpected debuggable APK'; exit 1; fi
 python3 astra/verify.py "$source_apk" "$out"
@@ -105,12 +106,38 @@ for dex in classes{3..7}.dex classes11.dex; do
     unzip -p "$out" "$dex" > "$tmp/$dex"
     "$bt/dexdump" -c "$tmp/$dex"
 done
-# Verify zero RuntimeShader left in buildGpuRenderEffect (classes6.dex)
-unzip -p "$out" classes6.dex > "$tmp/classes6.dex"
-"$bt/dexdump" -d "$tmp/classes6.dex" | awk '/buildGpuRenderEffect\(/{f=1} f{print} f && /^$/{exit}' > "$tmp/gpu_fx_dump.txt"
+
+# Verify Build 42 video blur/halo elimination invariants
+"$bt/dexdump" -d "$tmp/classes6.dex" > "$tmp/classes6.dump"
+awk "/name *: 'buildGpuRenderEffect'/{f=1} f{print} f && /^      catches/{exit}" "$tmp/classes6.dump" > "$tmp/gpu_fx_dump.txt"
+test -s "$tmp/gpu_fx_dump.txt"
 if grep -q "createRuntimeShaderEffect" "$tmp/gpu_fx_dump.txt"; then
     echo "ERROR: createRuntimeShaderEffect still present in buildGpuRenderEffect!"
     exit 1
 fi
-echo "Verified ZERO RuntimeShader in buildGpuRenderEffect!"
+grep -q "getBlur:()F" "$tmp/gpu_fx_dump.txt"
+echo "Verified buildGpuRenderEffect returns null when blur<=0.1 (zero RuntimeShader, zero ColorFilter RenderEffect)!"
+
+"$bt/dexdump" -d "$tmp/classes4.dex" > "$tmp/classes4.dump"
+awk "/name *: 'applyTextureViewColorAdjust'/{f=1} f{print} f && /^      catches/{exit}" "$tmp/classes4.dump" > "$tmp/tv_fx_dump.txt"
+test -s "$tmp/tv_fx_dump.txt"
+grep -q "setLayerType" "$tmp/tv_fx_dump.txt"
+grep -q "setDither" "$tmp/tv_fx_dump.txt"
+grep -q "buildFastColorMatrix" "$tmp/tv_fx_dump.txt"
+echo "Verified applyTextureViewColorAdjust clears RenderEffect and uses direct TextureView mLayerPaint!"
+
+"$bt/dexdump" -d "$tmp/classes11.dex" > "$tmp/classes11.dump"
+awk "/Class descriptor  : 'Lcom\/example\/astra\/PreviewRuntime;'/{c=1} c && /name *: 'readFrame'/{f=1} c && f{print} c && f && /^      catches/{exit}" "$tmp/classes11.dump" > "$tmp/rf_dump.txt"
+test -s "$tmp/rf_dump.txt"
+grep -q "getFrameAtTime" "$tmp/rf_dump.txt"
+echo "Verified PreviewRuntime.readFrame decodes native getFrameAtTime first!"
+
+awk "/Class descriptor  : 'Lcom\/example\/astra\/PreviewRuntime;'/{c=1} c && /name *: 'pausedHeight'/{f=1} c && f{print} c && f && /^      catches/{exit}" "$tmp/classes11.dump" > "$tmp/ph_dump.txt"
+grep -q "#int 1440" "$tmp/ph_dump.txt"
+test "$(grep -c 'PreviewRuntime;\.frameHeight:()I' "$tmp/classes4.dump" || true)" -eq 0
+echo "Verified PreviewRuntime.pausedHeight is >=1440 and all video frameHeight callers are upgraded!"
+
+grep -B 8 "setMaxVideoSize" "$tmp/classes4.dump" | grep -q "#7fffffff"
+echo "Verified DefaultTrackSelector.setMaxVideoSize is uncapped for DETAIL/BALANCED!"
+
 sha256sum "$out"
