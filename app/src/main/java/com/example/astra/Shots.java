@@ -1,0 +1,172 @@
+package com.example.astra;
+
+import android.app.*;
+import android.content.res.Configuration;
+import android.content.res.Resources;
+import android.text.InputType;
+import android.widget.*;
+import java.util.*;
+import static com.example.astra.Studio.*;
+
+/** One toolbar dispatch for both time tracks. Media callbacks are never used for a shot. */
+public final class Shots {
+    public interface State extends CameraKeys.Editor {
+        void setSelectedClipId(String id);
+        void setSelectedTrackType(String type);
+        void setActiveToolSetting(String value);
+        void setHasNullLayer(boolean enabled);
+        void astraRefresh();
+        float getTotalProjectDuration();
+    }
+    public interface Timed {
+        float getStartSecs();
+        float getDurationSecs();
+    }
+    public static boolean dark() {
+        Activity a=foreground();
+        Resources r=a==null?Resources.getSystem():a.getResources();
+        return (r.getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
+    }
+    public static long surface(){return background() & 0xffffffffL;}
+    public static int background(){return dark()?0xff000000:0xffffffff;}
+    public static int accent(){return dark()?0xffffb749:0xff874500;}
+    public static int blue(){return dark()?0xff72d4ff:0xff005b87;}
+    public static int ink(){return dark()?0xfff8f8fa:0xff111111;}
+    public static List<?> visible(List<?> clips,CameraKeys.Editor e) {
+        float t=e.getCurrentTimeSecs();
+        List<Object> result=new ArrayList<>();
+        for(Object obj:clips) {
+            Timed c=(Timed)obj;
+            if(active(t,c.getStartSecs(),c.getDurationSecs()))result.add(obj);
+        }
+        return result;
+    }
+    static boolean active(float t,float start,float length){return t>=start && t<start+length;}
+    static final String CAM="astra.camera", NIL="astra.null";
+    static boolean selected(CameraKeys.Editor e){
+        return CAM.equals(e.getSelectedTrackType()) || NIL.equals(e.getSelectedTrackType());
+    }
+    public static List<String> tools(List<String> items,CameraKeys.Editor e){
+        if(CAM.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move");
+        if(NIL.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move","Layers");
+        int pos=items.indexOf("Null Camera");
+        if(pos<0)return items;
+        List<String> copy=new ArrayList<>(items);
+        copy.remove(pos);
+        copy.addAll(Math.min(2,copy.size()),Arrays.asList("Camera","Null"));
+        return copy;
+    }
+    static void select(CameraKeys.Editor editor,Rig r,int index){
+        State e=(State)editor;
+        e.setPlaying(false);
+        e.setActiveToolSetting(null);
+        e.setSelectedClipId(null);
+        r.selectedIndex=index;
+        e.setSelectedTrackType(index<0?null:r.layers.get(index).camera?CAM:NIL);
+        e.setHasNullLayer(!r.layers.isEmpty());
+        r.save(Rig.name(e));
+        e.astraRefresh();
+    }
+    static void warn(String msg) {
+        Activity a=foreground();
+        if(a!=null)Toast.makeText(a,msg,Toast.LENGTH_SHORT).show();
+    }
+    public static boolean action(CameraKeys.Editor editor,String name) {
+        boolean add="Camera".equals(name)||"Null".equals(name);
+        if(!selected(editor)&&!add)return false;
+        State e=(State)editor;
+        e.setPlaying(false);
+        Rig r=Rig.load(Rig.name(e));
+        int t=Rig.ms(e.getCurrentTimeSecs()), d=Rig.ms(e.getTotalProjectDuration());
+        if(add) {
+            if(d<=t)d=t+3000;
+            int idx=r.addLayerAt("Camera".equals(name),t,d);
+            if(idx<0)warn(r.cameraAt(t)!=null?"Camera already here. Trim it or move to its end.":"Leave at least 0.10s for this layer.");
+            else select(e,r,idx);
+            return true;
+        }
+        int i=r.selectedIndex;
+        if(i<0||i>=r.layers.size()){select(e,r,-1);return true;}
+        Rig.Layer l=r.layers.get(i);
+        Activity a=foreground();
+        switch(name) {
+            case "Delete":
+                r.deleteLayer(i);select(e,r,-1);break;
+            case "Duplicate":
+                int next=r.duplicateLayer(i,d);
+                if(next<0)warn("The next range is occupied. Trim first.");
+                else {select(e,r,next); e.setCurrentTimeSecs(r.layers.get(next).start/1000f);}
+                break;
+            case "Trim":
+                if(a!=null)trim(a,e,r,l,d,t);
+                break;
+            case "Layers":
+                if(!l.camera && a!=null)members(a,e,r,l);
+                break;
+            case "Move":
+                if(!l.active(t))e.setCurrentTimeSecs(l.start/1000f);
+                if(a!=null)new CameraPanel(a,e,i,0).show();
+                break;
+        }
+        return true;
+    }
+    static AlertDialog.Builder dialog(Activity a) {
+        return new AlertDialog.Builder(a,dark()?android.R.style.Theme_Material_Dialog_Alert:
+                                                     android.R.style.Theme_Material_Light_Dialog_Alert);
+    }
+    static void trim(Activity a,State e,Rig r,Rig.Layer l,int d,int t){
+        LinearLayout rows=new LinearLayout(a);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        int pad=dp(a,18); rows.setPadding(pad,0,pad,0);
+        EditText[] box=new EditText[2];
+        for(int i=0;i<2;i++){
+            LinearLayout row=new LinearLayout(a);
+            EditText x=box[i]=new EditText(a);
+            x.setTextColor(ink()); x.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            x.setText(Float.toString((i==0?l.start:l.out(d))/1000f));
+            x.setContentDescription(i==0?"Start seconds":"End seconds");
+            Button b=new Button(a); b.setText(i==0?"Start here":"End here");
+            b.setOnClickListener(v->x.setText(Float.toString(t/1000f)));
+            row.addView(x,new LinearLayout.LayoutParams(0,-2,1));row.addView(b);rows.addView(row);
+        }
+        AlertDialog dlg=dialog(a).setTitle("Trim · "+l.label()).setView(rows)
+            .setNegativeButton("Cancel",null).setNeutralButton("Split",null).setPositiveButton("Apply",null).show();
+        dlg.getButton(-3).setOnClickListener(v->{
+            int n=r.splitLayer(r.layers.indexOf(l),t,d);
+            if(n<0){warn("Place the playhead inside the layer");return;}
+            select(e,r,n);dlg.dismiss();
+        });
+        dlg.getButton(-1).setOnClickListener(v->{
+            try {
+                int from=Math.round(1000*Float.parseFloat(box[0].getText().toString().replace(',','.')));
+                int to=Math.round(1000*Float.parseFloat(box[1].getText().toString().replace(',','.')));
+                if(r.trim(l,from,to,d)){select(e,r,r.layers.indexOf(l));dlg.dismiss();return;}
+            }catch(NumberFormatException ignored){}
+            warn("Check the range and overlapping layers");
+        });
+    }
+    static void members(Activity a,State e,Rig r,Rig.Layer l){
+        LinearLayout rows=new LinearLayout(a);rows.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll=new ScrollView(a);scroll.addView(rows);
+        Set<String> draft=new LinkedHashSet<>(l.members);
+        for(String kind:new String[]{"Main","Overlay","Text"}){
+            int i=0;
+            for(Object clip:(List<?>)get(e,"get"+kind+"Clips")){
+                String id=(String)get(clip,"getId");
+                Rig.Layer owner=r.owner(l,id);
+                CheckBox b=new CheckBox(a);b.setTextColor(ink());
+                b.setText(kind+" "+(++i)+" · "+get(clip,"getName")+(owner==null?"":"   ("+owner.label()+")"));
+                b.setChecked(draft.contains(id)); b.setEnabled(owner==null);
+                if(owner!=null)b.setAlpha(.48f);
+                b.setOnCheckedChangeListener((v,on)->{if(on)draft.add(id);else draft.remove(id);});
+                rows.addView(b);
+            }
+        }
+        if(rows.getChildCount()==0) {warn("Add a video, photo or text first");return;}
+        dialog(a).setTitle(l.label()+" · Layers").setView(scroll).setNegativeButton("Cancel",null)
+            .setPositiveButton("Apply",(di,which)->{
+                synchronized(r){ l.members.clear();for(String id:draft)r.assign(l,id,true); }
+                select(e,r,r.layers.indexOf(l));
+            }).show();
+    }
+}

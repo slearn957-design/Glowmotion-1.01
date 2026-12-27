@@ -14,12 +14,7 @@ import kotlin.Unit;
 import kotlin.jvm.functions.Function0;
 import kotlin.jvm.functions.Function1;
 
-/**
- * First-class separate Camera and Null timeline strips sharing the editor's ruler.
- * Includes direct "+ Camera" and "+ Null" buttons, inline select, Split, Trim,
- * Duplicate, Delete, Move (opens screenshot-style dock strictly below the canvas),
- * and draggable left/right trim handles directly on every strip. Zero Crop on Camera/Null.
- */
+/** Timed Camera and Null rows. Contextual actions live in EditorBottomBar. */
 public final class ShotRows implements Function1<Context, View> {
     final CameraKeys.Editor editor;
     final Function0<?> select;
@@ -56,207 +51,12 @@ public final class ShotRows implements Function1<Context, View> {
             group.getLocationOnScreen(loc);
             if (loc[1] > 0) CameraPanel.timelineTop(loc[1]);
 
-            int stripCount = rig.layers.size() + 1;
-            int needed = 1 + stripCount; // child 0 = inline action toolbar, children 1..n = strips
-            if (group.getChildCount() > 0 && !(group.getChildAt(0) instanceof ActionRow)) {
-                group.removeAllViews();
-            }
-            if (group.getChildCount() == 0) {
-                group.addView(new ActionRow(group.getContext()), -2, -2);
-            }
-            ((ActionRow) group.getChildAt(0)).bind(this);
-
-            while (group.getChildCount() > needed) group.removeViewAt(group.getChildCount() - 1);
-            while (group.getChildCount() < needed) group.addView(new Strip(group.getContext()), -2, -2);
-            for (int i = 0; i < stripCount; i++) {
-                ((Strip) group.getChildAt(i + 1)).bind(this, i - 1);
-            }
+            int n=rig.layers.size();
+            while(group.getChildCount()>n)group.removeViewAt(group.getChildCount()-1);
+            while(group.getChildCount()<n)group.addView(new Strip(group.getContext()),-2,-2);
+            for(int i=0;i<n;i++)((Strip)group.getChildAt(i)).bind(this,i);
             return Unit.INSTANCE;
         };
-    }
-
-    /** Compact inline timeline bar: + Camera | + Null | Move | Split | Trim | Dup | Delete (no Crop!) */
-    static final class ActionRow extends LinearLayout {
-        final float d;
-        ShotRows model;
-        final TextView moveBtn, splitBtn, trimBtn, dupBtn, delBtn;
-
-        ActionRow(Context c) {
-            super(c);
-            d = c.getResources().getDisplayMetrics().density;
-            setOrientation(HORIZONTAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            setPadding(px(2), px(2), px(2), px(2));
-
-            addPill(c, "+ Camera", CameraPanel.GOLD, true, () -> add(true));
-            addPill(c, "+ Null", CameraPanel.BLUE, true, () -> add(false));
-            moveBtn = addPill(c, "Move", 0xffe6e7eb, false, this::openMove);
-            splitBtn = addPill(c, "Split", 0xffe6e7eb, false, this::split);
-            trimBtn = addPill(c, "Trim", 0xffe6e7eb, false, this::trim);
-            dupBtn = addPill(c, "Dup", 0xffe6e7eb, false, this::duplicate);
-            delBtn = addPill(c, "Del", 0xffff8d8d, false, this::delete);
-        }
-
-        int px(int dp) { return Math.round(dp * d); }
-
-        TextView addPill(Context c, String label, int color, boolean outlined, Runnable onClick) {
-            TextView tv = new TextView(c);
-            tv.setText(label);
-            tv.setTextColor(color);
-            tv.setTextSize(10.5f);
-            tv.setSingleLine(true);
-            tv.setGravity(Gravity.CENTER);
-            tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            tv.setPadding(px(7), px(3), px(7), px(3));
-            tv.setMinimumHeight(px(28));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0xff1e2228);
-            bg.setCornerRadius(px(6));
-            if (outlined) bg.setStroke(px(1), color);
-            tv.setBackground(bg);
-            tv.setOnClickListener(v -> onClick.run());
-            LayoutParams lp = new LayoutParams(-2, px(28));
-            lp.setMargins(px(2), 0, px(2), 0);
-            addView(tv, lp);
-            return tv;
-        }
-
-        void bind(ShotRows rows) {
-            model = rows;
-            boolean hasLayer = !rows.rig.layers.isEmpty();
-            for (TextView b : new TextView[]{moveBtn, splitBtn, trimBtn, dupBtn, delBtn}) {
-                b.setEnabled(hasLayer);
-                b.setAlpha(hasLayer ? 1f : 0.35f);
-            }
-        }
-
-        int nowMs() {
-            return Math.min(model.duration, Rig.ms(model.editor.getCurrentTimeSecs()));
-        }
-
-        void ensureNullEnabled() {
-            if (!(Boolean) Studio.get(model.editor, "getHasNullLayer")) {
-                Studio.get(model.editor, "toggleNullCameraLayer");
-            }
-        }
-
-        void add(boolean camera) {
-            if (model == null) return;
-            model.editor.setPlaying(false);
-            int idx = model.rig.addLayerAt(camera, nowMs() < model.duration ? nowMs() : 0, model.duration);
-            model.rig.selectedIndex = idx;
-            model.rig.save(model.projectId);
-            ensureNullEnabled();
-            Studio.get(model.editor, "astraRefresh");
-            Toast.makeText(getContext(), "Added " + model.rig.layers.get(idx).label(), Toast.LENGTH_SHORT).show();
-        }
-
-        void openMove() {
-            if (model == null || model.rig.layers.isEmpty()) return;
-            Activity a = Studio.foreground();
-            if (a == null || a.isFinishing()) return;
-            model.editor.setPlaying(false);
-            int idx = Math.max(0, Math.min(model.rig.selectedIndex, model.rig.layers.size() - 1));
-            Rig.Layer l = model.rig.layers.get(idx);
-            if (!l.active(nowMs())) model.editor.setCurrentTimeSecs(l.start / 1000f);
-            new CameraPanel(a, model.editor, idx, 0).show();
-        }
-
-        void split() {
-            if (model == null || model.rig.layers.isEmpty()) return;
-            model.editor.setPlaying(false);
-            int idx = Math.max(0, Math.min(model.rig.selectedIndex, model.rig.layers.size() - 1));
-            Rig.Layer l = model.rig.layers.get(idx);
-            int newIdx = model.rig.splitLayer(idx, nowMs(), model.duration);
-            if (newIdx < 0) {
-                Toast.makeText(getContext(), "Place playhead inside " + l.label() + " to split", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            model.rig.save(model.projectId);
-            Studio.get(model.editor, "astraRefresh");
-            Toast.makeText(getContext(), "Split into " + l.label() + " & " + model.rig.layers.get(newIdx).label(), Toast.LENGTH_SHORT).show();
-        }
-
-        void duplicate() {
-            if (model == null || model.rig.layers.isEmpty()) return;
-            int idx = Math.max(0, Math.min(model.rig.selectedIndex, model.rig.layers.size() - 1));
-            int newIdx = model.rig.duplicateLayer(idx);
-            if (newIdx >= 0) {
-                model.rig.save(model.projectId);
-                ensureNullEnabled();
-                Studio.get(model.editor, "astraRefresh");
-            }
-        }
-
-        void delete() {
-            if (model == null || model.rig.layers.isEmpty()) return;
-            int idx = Math.max(0, Math.min(model.rig.selectedIndex, model.rig.layers.size() - 1));
-            Rig.Layer l = model.rig.layers.get(idx);
-            new AlertDialog.Builder(getContext())
-                    .setTitle("Delete " + l.label() + "?")
-                    .setMessage("Only this layer and its keys will be removed.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Delete", (d, w) -> {
-                        model.rig.deleteLayer(idx);
-                        model.rig.save(model.projectId);
-                        Studio.get(model.editor, "astraRefresh");
-                    }).show();
-        }
-
-        void trim() {
-            if (model == null || model.rig.layers.isEmpty()) return;
-            int idx = Math.max(0, Math.min(model.rig.selectedIndex, model.rig.layers.size() - 1));
-            Rig.Layer l = model.rig.layers.get(idx);
-            Context ctx = getContext();
-            LinearLayout main = new LinearLayout(ctx);
-            main.setOrientation(VERTICAL);
-            main.setPadding(px(18), px(6), px(18), 0);
-            EditText[] boxes = new EditText[2];
-            for (int i = 0; i < 2; i++) {
-                final int k = i;
-                LinearLayout r = new LinearLayout(ctx);
-                r.setGravity(Gravity.CENTER_VERTICAL);
-                TextView title = new TextView(ctx);
-                title.setText(i == 0 ? "In (s)" : "Out (s)");
-                r.addView(title, px(58), -2);
-                EditText box = boxes[i] = new EditText(ctx);
-                box.setSingleLine(true);
-                box.setSelectAllOnFocus(true);
-                box.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-                box.setText(String.format(Locale.US, "%.3f", (i == 0 ? l.start : l.out(model.duration)) / 1000f));
-                r.addView(box, new LayoutParams(0, -2, 1f));
-                TextView setNow = Studio.button(ctx, i == 0 ? "In here" : "Out here");
-                setNow.setTextSize(12);
-                setNow.setOnClickListener(v -> box.setText(String.format(Locale.US, "%.3f", nowMs() / 1000f)));
-                r.addView(setNow, new LayoutParams(-2, px(40)));
-                main.addView(r, new LayoutParams(-1, px(48)));
-            }
-            AlertDialog dlg = new AlertDialog.Builder(ctx)
-                    .setTitle("Trim " + l.label())
-                    .setView(main)
-                    .setNeutralButton("Full", null)
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Apply", null)
-                    .create();
-            dlg.show();
-            dlg.getButton(-3).setOnClickListener(v -> {
-                boxes[0].setText("0.000");
-                boxes[1].setText(String.format(Locale.US, "%.3f", model.duration / 1000f));
-            });
-            dlg.getButton(-1).setOnClickListener(v -> {
-                try {
-                    int a = Math.round(Float.parseFloat(boxes[0].getText().toString().replace(',', '.')) * 1000);
-                    int b = Math.round(Float.parseFloat(boxes[1].getText().toString().replace(',', '.')) * 1000);
-                    if (l.trim(a, b, model.duration)) {
-                        model.rig.save(model.projectId);
-                        Studio.get(model.editor, "astraRefresh");
-                        dlg.dismiss();
-                        return;
-                    }
-                } catch (NumberFormatException ignored) {}
-                boxes[1].setError("Invalid range (0 - " + String.format(Locale.US, "%.2f", model.duration / 1000f) + " s)");
-            });
-        }
     }
 
     static final class Strip extends View {
@@ -270,6 +70,7 @@ public final class ShotRows implements Function1<Context, View> {
         float touchX, downX, downY;
         boolean dragging;
         long lastTapAt;
+        int savedStart,savedEnd;
 
         Strip(Context c) {
             super(c);
@@ -283,7 +84,7 @@ public final class ShotRows implements Function1<Context, View> {
             model = rows;
             index = pos;
             layer = pos < 0 || pos >= rows.rig.layers.size() ? null : rows.rig.layers.get(pos);
-            title = layer == null ? "BASE CAM" : layer.label();
+            title = layer.label();
             setContentDescription(title + " track");
             requestLayout();
             invalidate();
@@ -313,12 +114,12 @@ public final class ShotRows implements Function1<Context, View> {
 
         @Override protected void onDraw(Canvas canvas) {
             float y = getHeight() * .5f, h = getHeight() - 2 * d;
-            boolean isSel = layer != null && index == model.rig.selectedIndex;
-            int tint = layer == null ? 0xffb8bec8 : layer.camera ? CameraPanel.GOLD : CameraPanel.BLUE;
+            boolean isSel = layer != null && index == model.rig.selectedIndex && Shots.selected(model.editor);
+            int tint = layer.camera ? Shots.accent() : Shots.blue();
 
             // Left track header label
             p.setStyle(Paint.Style.FILL);
-            p.setColor(isSel ? 0xff282e38 : 0xff1b2027);
+            p.setColor(Shots.background());
             canvas.drawRoundRect(d, d, 54 * d, h, 5 * d, 5 * d, p);
             if (isSel) {
                 p.setStyle(Paint.Style.STROKE);
@@ -340,16 +141,7 @@ public final class ShotRows implements Function1<Context, View> {
             canvas.drawRoundRect(a, d, b, h, 5 * d, 5 * d, p);
             p.setAlpha(255);
 
-            if (layer == null) {
-                if (b - a > d * 90) {
-                    p.setColor(0xff9aa3ae);
-                    canvas.drawText("Base Pan / Zoom / Roll", a + 7 * d, y + 2.5f * d, p);
-                }
-                p.setColor(CameraPanel.GOLD);
-                for (CameraKeys.Point point : model.manual) {
-                    diamond(canvas, x(Rig.ms(point.getTimeSecs())), h - 5 * d);
-                }
-            } else {
+            {
                 // Crisp selection outline + wide draggable trim handles
                 if (isSel) {
                     p.setStyle(Paint.Style.STROKE);
@@ -383,6 +175,7 @@ public final class ShotRows implements Function1<Context, View> {
                     dragging = false;
                     edge = 0;
                     if (layer != null) {
+                        savedStart=layer.start; savedEnd=layer.end;
                         float a = x(layer.start), b = x(layer.out(model.duration));
                         float d1 = Math.abs(ex - a), d2 = Math.abs(ex - b);
                         if (Math.min(d1, d2) <= 14f * d) {
@@ -398,9 +191,9 @@ public final class ShotRows implements Function1<Context, View> {
                             int t = msAt(ex);
                             int end = layer.out(model.duration);
                             if (edge == 1) {
-                                layer.trim(Math.min(t, end - Rig.MIN_DURATION_MS), end, model.duration);
+                                model.rig.trim(layer,Math.min(t, end - Rig.MIN_DURATION_MS), end, model.duration);
                             } else {
-                                layer.trim(layer.start, Math.max(layer.start + Rig.MIN_DURATION_MS, t), model.duration);
+                                model.rig.trim(layer,layer.start, Math.max(layer.start + Rig.MIN_DURATION_MS, t), model.duration);
                             }
                             invalidate();
                         }
@@ -410,7 +203,7 @@ public final class ShotRows implements Function1<Context, View> {
                 case MotionEvent.ACTION_UP:
                     touchX = ex;
                     if (dragging && layer != null) {
-                        model.rig.selectedIndex = index;
+                        Shots.select(model.editor,model.rig,index);
                         model.rig.save(model.projectId);
                         Studio.get(model.editor, "astraRefresh");
                         dragging = false;
@@ -421,6 +214,7 @@ public final class ShotRows implements Function1<Context, View> {
                     performClick();
                     return true;
                 case MotionEvent.ACTION_CANCEL:
+                    if(dragging && layer!=null){layer.start=savedStart;layer.end=savedEnd;invalidate();}
                     dragging = false;
                     edge = 0;
                     return false;
@@ -431,24 +225,14 @@ public final class ShotRows implements Function1<Context, View> {
         @Override public boolean performClick() {
             super.performClick();
             model.editor.setPlaying(false);
-            if (layer == null) {
-                float best = 12 * d;
-                Float at = null;
-                for (CameraKeys.Point pt : model.manual) {
-                    float diff = Math.abs(x(Rig.ms(pt.getTimeSecs())) - touchX);
-                    if (diff < best) {
-                        best = diff;
-                        at = pt.getTimeSecs();
-                    }
-                }
-                model.select.invoke();
-                if (at != null) model.editor.setCurrentTimeSecs(at);
+            if (layer==null || !model.rig.layers.contains(layer))return true;
+            if(touchX>56*d && (touchX<x(layer.start)-8*d || touchX>x(layer.out(model.duration))+8*d)) {
+                Shots.select(model.editor,model.rig,-1);
                 return true;
             }
-
             // Select this exact Camera or Null layer directly on the timeline (no forced popup!)
             boolean alreadySelected = model.rig.selectedIndex == index;
-            model.rig.selectedIndex = index;
+            Shots.select(model.editor,model.rig,index);
             float best = 12 * d;
             Integer snapMs = null;
             for (int t : layer.track.keySet()) {

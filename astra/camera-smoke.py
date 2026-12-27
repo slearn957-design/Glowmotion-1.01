@@ -1,26 +1,42 @@
-"""Open the screenshot-style camera dock strictly below the canvas and verify separate Camera/Null controls (zero Crop)."""
-import time
+"""UI checks on the actual installed signed APK using a fresh project."""
+import time,re
 from smoke import adb, shell, inspect, tap, editor, pkg, out
 
+def has(nodes, label):
+    return any(label in (n.get('text'), n.get('content-desc')) for n in nodes)
+def click(nodes,label,name):
+    tap(nodes,'^'+re.escape(label)+'$')
+    return inspect(name)
 try:
-    tap(editor, "^Null Camera$")
-    panel = inspect("camera")
-    tap(panel, "Move Cam")
-    time.sleep(1)
-    dock = inspect("camera-dock")
-    for label in ("+ Cam", "+ Null", "Split", "Trim", "Delete", "Cancel", "Apply"):
-        assert any(n.get("text") == label for n in dock), f"Missing control: {label}"
-    assert not any(n.get("text") == "Crop" for n in dock), "Unexpected Crop button on Camera/Null dock"
-    for axis in ("X", "Y", "Z", "Roll", "Yaw"):
-        assert any(n.get("content-desc") == axis for n in dock), f"Missing slider: {axis}"
-    tap(dock, "^Null$")
-    time.sleep(0.5)
-    null_dock = inspect("null-dock")
-    assert any(n.get("content-desc") == "Yaw" for n in null_dock)
-    tap(null_dock, "^Cancel$")
-    print("Build 41 camera dock, separate +Cam/+Null/Split/Trim/Delete, zero Crop, and all 5 sliders passed", flush=True)
+    assert has(editor,'Camera') and has(editor,'Null') and not has(editor,'Null Camera')
+    cam=click(editor,'Camera','first-camera')
+    for label in ('Trim','Duplicate','Move','Delete','Camera track'):
+        assert has(cam,label),label
+    assert not has(cam,'Null track') and not has(cam,'Layers')
+    move=click(cam,'Move','camera-move')
+    for label in ('+ Key','Timeline','X','Y','Z','Cancel','Apply'):
+        assert has(move,label),label
+    assert not has(move,'Crop') and not has(move,'Roll')
+    keyed=click(move,'+ Key','key-added')
+    assert has(keyed,'− Key')
+    cam=click(keyed,'Apply','key-saved')
+    trim=click(cam,'Trim','camera-trim')
+    assert has(trim,'Split')
+    cam=click(trim,'Cancel','camera-trim-cancel')
+    dup=click(cam,'Duplicate','camera-duplicate')
+    assert has(dup,'Camera 2 track')
+    none=click(dup,'Delete','camera-deleted')
+    assert has(none,'Camera track') and not has(none,'Camera 2 track')
+    null=click(none,'Null','null-track')
+    assert has(null,'Null track') and has(null,'Layers') and has(null,'Camera track')
+    move=click(null,'Move','null-move')
+    for axis in ('Timeline','X','Y','Z'):assert has(move,axis)
+    null=click(move,'Cancel','null-cancel')
+    none=click(null,'Delete','null-deleted')
+    assert not has(none,'Null track') and has(none,'Camera track')
+    print('Independent tracks, dedicated toolbar, key, trim, duplicate and isolated deletion passed')
 finally:
-    logs = adb("logcat", "-d", "-b", "crash", check=False).decode(errors="replace")
-    print(logs[-2600:])
-    (out / "camera-crash.log").write_text(logs)
-    shell("am", "force-stop", pkg)
+    logs=adb("logcat","-d","-b","crash",check=False).decode(errors="replace")
+    (out/"camera-crash.log").write_text(logs)
+    print(logs[-2500:],flush=True)
+    shell("am","force-stop",pkg)

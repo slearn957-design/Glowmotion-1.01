@@ -16,8 +16,8 @@ import kotlin.jvm.functions.Function1;
 
 /** The Z control uses the same per-layer track as the Camera panel. */
 public final class DepthRow implements Function1<Context, View> {
-    private static final int MIN_Z = -900;
-    private static final int MAX_Z = 3000;
+    private static final int MIN_Z = -450;
+    private static final int MAX_Z = 1500;
     // The editor calls the same transaction hooks for every way of closing Move.
     private static final Map<Object, Draft> drafts = new WeakHashMap<>();
     private final Object editor;
@@ -94,7 +94,7 @@ public final class DepthRow implements Function1<Context, View> {
             TextView label = new TextView(context);
             label.setText("Z Position");
             label.setTextSize(12);
-            label.setTextColor(0xffe3e5e8);
+            label.setTextColor(Shots.ink());
             addView(label, new LayoutParams(Studio.dp(context, 72), -2));
 
             slider = new SeekBar(context);
@@ -107,7 +107,7 @@ public final class DepthRow implements Function1<Context, View> {
 
             value = new TextView(context);
             value.setGravity(Gravity.END);
-            value.setTextColor(0xffffbe5d);
+            value.setTextColor(Shots.accent());
             value.setTextSize(12);
             addView(value, new LayoutParams(Studio.dp(context, 44), -2));
 
@@ -127,7 +127,7 @@ public final class DepthRow implements Function1<Context, View> {
                         Rig.Key key = track.get(time);
                         drafts.computeIfAbsent(editor, ignored -> new Draft(projectId, rig))
                               .remember(clipId, time, key);
-                        pose[2] = depth;
+                        pose[2] = depth / 100f;
                         track.put(time, new Rig.Key(pose, key != null && key.jump));
                     }
                     display(depth);
@@ -168,14 +168,14 @@ public final class DepthRow implements Function1<Context, View> {
             int depth;
             synchronized (rig) {
                 Rig.Track depthTrack = rig.planes.get(clipId);
-                depth = depthTrack == null ? 0 : Math.round(depthTrack.at(time, 2));
+                depth = depthTrack == null ? 0 : Math.round(100*depthTrack.at(time, 2));
             }
             slider.setProgress(depth - MIN_Z);
             display(depth);
         }
 
         private void display(int depth) {
-            value.setText(String.format(Locale.ROOT, "%d", depth));
+            value.setText(String.format(Locale.ROOT, "%.2f", depth/100f));
         }
     }
 }

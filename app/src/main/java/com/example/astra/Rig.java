@@ -8,7 +8,7 @@ import org.json.*;
 /**
  * Per-project perspective rig for planes, in editor pixels. Z increases toward the scene.
  * Supports unlimited independent Camera and Null layers with trim, split/cut, duplicate and keyframes.
- * Overlap policy: topmost active Camera wins (clean cut); all active Nulls combine additively.
+ * Half-open camera shots and exclusive per-object parenting. All times are project times.
  */
 public final class Rig {
     static final class Key {
@@ -46,6 +46,7 @@ public final class Rig {
         final int number;
         final Track track;
         int start = 0, end = END, crop = 100;
+        final Set<String> members = new LinkedHashSet<>();
 
         Layer(boolean camera, int number, Track track) {
             this.camera = camera;
@@ -82,6 +83,7 @@ public final class Rig {
             l.end = end;
             l.crop = crop;
             l.track.putAll(track);
+            l.members.addAll(members);
             return l;
         }
     }
@@ -91,26 +93,55 @@ public final class Rig {
     int selectedIndex = 0;
     boolean configured;
 
-    Rig() {
-        addLayer(true, 0);
-        addLayer(false, 0);
-    }
+    Rig() {}
 
-    synchronized Layer addLayer(boolean camera, int start) {
-        int index = camera ? nextCam++ : nextNull++;
-        Track t = index == 1 ? tracks[camera ? 0 : 1] : new Track();
-        Layer l = new Layer(camera, index, t);
-        l.start = Math.max(0, start);
-        layers.add(l);
-        selectedIndex = layers.size() - 1;
-        return l;
+    synchronized Layer addLayer(boolean camera,int start) {
+        int idx=addLayerAt(camera,start,END);
+        return idx<0?null:layers.get(idx);
     }
 
     synchronized int addLayerAt(boolean camera, int start, int duration) {
-        int safeStart = Math.max(0, Math.min(Math.max(0, duration - MIN_DURATION_MS), start));
-        addLayer(camera, safeStart);
-        configured = true;
-        return layers.size() - 1;
+        if(start<0 || duration-start<MIN_DURATION_MS) return -1;
+        int stop=duration;
+        if(camera) for(Layer other:layers) if(other.camera) {
+            if(other.active(start)) return -1;
+            if(other.start>start) stop=Math.min(stop,other.start);
+        }
+        if(stop-start<MIN_DURATION_MS) return -1;
+        int index = camera ? nextCam++ : nextNull++;
+        Track t = index == 1 ? tracks[camera ? 0 : 1] : new Track();
+        Layer l = new Layer(camera,index,t);
+        l.start=start; l.end=stop;
+        layers.add(l);
+        configured=true;
+        return selectedIndex=layers.size()-1;
+    }
+
+    synchronized boolean fits(Layer l,int a,int b) {
+        if(a<0 || b-a<MIN_DURATION_MS)return false;
+        for(Layer other:layers) {
+            if(other==l || other.end<=a || b<=other.start)continue;
+            if((l.camera && other.camera) || !Collections.disjoint(l.members,other.members))return false;
+        }
+        return true;
+    }
+
+    synchronized boolean trim(Layer l,int a,int b,int duration) {
+        if(!layers.contains(l)||b>duration||!fits(l,a,b))return false;
+        l.start=a; l.end=b; return true;
+    }
+
+    synchronized Layer owner(Layer except,String clip) {
+        for(Layer l:layers) if(!l.camera && l!=except && l.start<except.end &&
+             except.start<l.end && l.members.contains(clip))return l;
+        return null;
+    }
+
+    synchronized boolean assign(Layer layer,String id,boolean enabled) {
+        if(layer.camera||!layers.contains(layer))return false;
+        if(!enabled)return layer.members.remove(id);
+        if(owner(layer,id)!=null)return false;
+        layer.members.add(id); return true;
     }
 
     /**
@@ -122,7 +153,7 @@ public final class Rig {
         if (index < 0 || index >= layers.size()) return -1;
         Layer left = layers.get(index);
         int oldEnd = left.out(duration);
-        if (splitMs <= left.start || splitMs >= oldEnd) return -1;
+        if (splitMs-left.start < MIN_DURATION_MS || oldEnd-splitMs < MIN_DURATION_MS) return -1;
 
         boolean hadKeys = !left.track.isEmpty();
         float[] cutPose = left.track.pose(splitMs);
@@ -146,6 +177,7 @@ public final class Rig {
 
         int newNum = left.camera ? nextCam++ : nextNull++;
         Layer right = new Layer(left.camera, newNum, rightTrack);
+        right.members.addAll(left.members);
         right.start = splitMs;
         right.end = left.end;
         right.crop = 100; // Camera/Null layers never carry crop edits going forward.
@@ -159,23 +191,32 @@ public final class Rig {
         return insertAt;
     }
 
-    synchronized int duplicateLayer(int index) {
-        if (index < 0 || index >= layers.size()) return -1;
-        Layer src = layers.get(index);
-        int newNum = src.camera ? nextCam++ : nextNull++;
-        Track copyTrack = new Track();
-        for (Map.Entry<Integer, Key> e : src.track.entrySet()) {
-            copyTrack.put(e.getKey(), new Key(e.getValue().p, e.getValue().jump));
+    synchronized int duplicateLayer(int index,int duration) {
+        if(index<0 || index>=layers.size())return -1;
+        Layer src=layers.get(index);
+        int a=src.out(duration), len=a-src.start;
+        if(len<MIN_DURATION_MS || (long)a+len>=END)return -1;
+        int b=a+len;
+        for(Layer l:layers) if(l.start>a && (l.camera && src.camera ||
+           !Collections.disjoint(l.members,src.members))) b=Math.min(b,l.start);
+        if(!fits(src,a,b))return -1;
+        Layer dup=new Layer(src.camera,src.camera?nextCam++:nextNull++,new Track());
+        dup.start=a; dup.end=b;
+        dup.members.addAll(src.members);
+        for(Map.Entry<Integer,Key> e:src.track.entrySet())
+            dup.track.put(e.getKey()+len,new Key(e.getValue().p,e.getValue().jump));
+        layers.add(index+1,dup);
+        configured=true;
+        return selectedIndex=index+1;
+    }
+
+    public static float duration(CameraKeys.Editor editor,float base) {
+        if(!editor.getHasNullLayer())return base;
+        Rig rig=load(name(editor));
+        synchronized(rig) {
+            for(Layer l:rig.layers)if(l.end!=END)base=Math.max(base,l.end/1000f);
         }
-        Layer dup = new Layer(src.camera, newNum, copyTrack);
-        dup.start = src.start;
-        dup.end = src.end;
-        dup.crop = 100;
-        int insertAt = index + 1;
-        layers.add(insertAt, dup);
-        selectedIndex = insertAt;
-        configured = true;
-        return insertAt;
+        return base;
     }
 
     synchronized boolean deleteLayer(int index) {
@@ -209,7 +250,7 @@ public final class Rig {
         selectedIndex = Math.max(0, Math.min(layers.size() - 1, selectedIndex));
     }
 
-    /** Topmost active Camera layer wins (clean hard cut with no blend/bleed). */
+    /** A cut belongs to the incoming shot. */
     synchronized Layer cameraAt(int time) {
         for (int i = layers.size() - 1; i >= 0; i--) {
             Layer l = layers.get(i);
@@ -218,21 +259,9 @@ public final class Rig {
         return null;
     }
 
-    /** All active Null layers combine additively in stacking order. */
-    private final float[] combined = new float[5];
-
-    synchronized float[] parentAt(int t) {
-        Arrays.fill(combined, 0f);
-        for (int i = 0; i < layers.size(); i++) {
-            Layer l = layers.get(i);
-            if (l.camera || !l.active(t) || l.track.isEmpty()) continue;
-            double a = Math.toRadians(combined[3]);
-            float dx = l.track.at(t, 0), dy = l.track.at(t, 1);
-            combined[0] += dx * Math.cos(a) - dy * Math.sin(a);
-            combined[1] += dx * Math.sin(a) + dy * Math.cos(a);
-            for (int k = 2; k < 5; k++) combined[k] += l.track.at(t, k);
-        }
-        return combined;
+    synchronized Track parentAt(int t,String id) {
+        for(Layer l:layers)if(!l.camera && l.active(t) && l.members.contains(id))return l.track;
+        return identity;
     }
 
     private final Track identity = new Track();
@@ -283,6 +312,10 @@ public final class Rig {
                     l.start = a.getInt(2);
                     l.end = a.getInt(3);
                     l.crop = a.optInt(4, 100);
+                    JSONArray ids=a.optJSONArray(6);
+                    if(ids!=null && !camera) for(int m=0;m<ids.length();m++)
+                        if(owner(l,ids.getString(m))==null)l.members.add(ids.getString(m));
+                    if(camera && !fits(l,l.start,l.end))continue;
                     JSONArray keys = a.getJSONArray(5);
                     for (int k = 0; k < keys.length(); k++) readKey(keys.getJSONArray(k), tr, 0);
                     if (camera) nextCam = Math.max(nextCam, n + 1);
@@ -320,7 +353,7 @@ public final class Rig {
             for (Layer l : layers) {
                 JSONArray keys = new JSONArray();
                 storeKeys(keys, null, l.track);
-                block.put(new JSONArray().put(l.camera).put(l.number).put(l.start).put(l.end).put(l.crop).put(keys));
+                block.put(new JSONArray().put(l.camera).put(l.number).put(l.start).put(l.end).put(l.crop).put(keys).put(new JSONArray(l.members)));
             }
             all.put(block);
         }
@@ -358,7 +391,7 @@ public final class Rig {
             Track plane = r.planes.get(type);
             if (!cameraEnabled) {
                 if (axis == 2 && plane != null) {
-                    double depth = Math.max(1, 1000 + plane.at(t, 2));
+                    double depth = Math.max(1, 1000 + 200*plane.at(t, 2));
                     return (float) Math.min(10, Math.max(.1, 1000 / depth));
                 }
                 return axis == 2 ? 1f : 0f;
@@ -367,19 +400,24 @@ public final class Rig {
             Layer shot = r.cameraAt(t);
             Track cam = shot == null ? r.identity : shot.track;
             // Manual pan, zoom and roll belong to the first camera.
-            if (shot == null || shot.number != 1) base = axis == 2 ? 1 : 0;
+            if (!r.layers.isEmpty() && (shot == null || shot.number != 1)) base = axis == 2 ? 1 : 0;
             if (shot != null && axis == 2) base *= shot.crop * .01f;
-            float[] parent = r.parentAt(t);
-            float roll = parent[3];
-            if (axis == 3) return base - roll - cam.at(t, 3) + plane.at(t, 3);
-            double a = Math.toRadians(roll), yaw = Math.toRadians(cam.at(t, 4) + parent[4]);
-            double x = plane.at(t, 0) - parent[0] - cam.at(t, 0) * Math.cos(a) + cam.at(t, 1) * Math.sin(a);
-            double y = plane.at(t, 1) - parent[1] - cam.at(t, 0) * Math.sin(a) - cam.at(t, 1) * Math.cos(a);
-            double z = 1000 + plane.at(t, 2) - cam.at(t, 2) - parent[2];
-            double depth = z * Math.cos(yaw) + x * Math.sin(yaw);
-            if (depth <= 1) return axis == 0 ? 1000000f : axis == 2 ? .1f : 0;
-            if (axis == 2) return (float) Math.min(10, Math.max(.1, base * 1000 / depth));
-            return base + (float) (axis == 0 ? x * Math.cos(yaw) - z * Math.sin(yaw) : y);
+            Track parent=r.parentAt(t,type);
+            if(axis==3)return base+plane.at(t,3);
+            // X/Y in canvas pixels, Z in scene units. A neutral camera is at
+            // Z=-5, looking towards Z=0. Project both faces as upright planes.
+            double x=plane.at(t,0)+parent.at(t,0)-cam.at(t,0);
+            double y=plane.at(t,1)+parent.at(t,1)-cam.at(t,1);
+            double eye=cam.isEmpty()?-5:cam.at(t,2);
+            double z=200.0*(plane.at(t,2)+parent.at(t,2)-eye);
+            double horizontal=Math.toRadians(cam.at(t,4));
+            double vertical=Math.toRadians(cam.at(t,3));
+            double forward=z*Math.cos(horizontal)+x*Math.sin(horizontal);
+            double depth=forward*Math.cos(vertical)+y*Math.sin(vertical);
+            if(depth<=0.001)return axis==0 ? 1000000f : axis==2 ? .1f : 0;
+            if(axis==2)return (float)Math.min(10,Math.max(.1,base*1000/depth));
+            return base+(float)(axis==0?x*Math.cos(horizontal)-z*Math.sin(horizontal):
+                      y*Math.cos(vertical)-forward*Math.sin(vertical));
         }
     }
 }

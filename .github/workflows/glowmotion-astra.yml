@@ -46,7 +46,7 @@ jobs:
           path: out
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools emulator build-tools;36.0.0'
+          packages: 'platform-tools emulator build-tools;36.0.0 platforms;android-36'
       - name: Enable the Android emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -60,9 +60,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: |
-            bash astra/device-checks.sh
-            python3 astra/camera-smoke.py
-            python3 astra/media-smoke.py
+            bash astra/check-device.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -70,7 +68,7 @@ jobs:
           path: smoke/
           if-no-files-found: ignore
   publish:
-    if: startsWith(github.event.head_commit.message, 'Publish tested Astra build 40')
+    if: startsWith(github.event.head_commit.message, 'Publish tested Astra build 43')
     needs: [package, smoke]
     runs-on: ubuntu-latest
     permissions:
@@ -84,7 +82,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create astra-1.4-b40 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Glowmotion Astra 1.4 · Build 40' --latest=false --prerelease \
-            --notes 'ARM64 build 40. The camera dock stays below the canvas. Add separate Camera and Null tracks, trim their ranges and crop each shot. Updated edge handling for adjustments and filters. Installs separately from build 39. Keep the earlier app for its projects.' \
-            'Glowmotion Astra 1.4.apk#Glowmotion Astra 1.4.apk'
+          cp 'Glowmotion Astra 1.4.apk' Glowmotion.Astra.1.4.b43.apk
+          gh release create astra-1.4-b43 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Glowmotion Astra 1.4 · Build 43' --latest=false --prerelease \
+            --notes 'ARM64. Separate Camera and Null strips with timed cuts, grouped motion, camera yaw and pitch. System black and white themes. Revised overlay boundaries and 120 FPS scheduling. Preserves B42 preview handling. Installs alongside B42. Keep your old app and projects.' \
+            Glowmotion.Astra.1.4.b43.apk

@@ -50,11 +50,13 @@ from pathlib import Path
 src, tmp = Path(sys.argv[1]), Path(sys.argv[2])
 with zipfile.ZipFile(src) as z, zipfile.ZipFile(tmp / "patch_in.apk", "w") as out:
     out.writestr("classes.dex", z.read("classes7.dex"))
+    out.writestr("classes3.dex", z.read("classes3.dex"))
     out.writestr("classes4.dex", z.read("classes4.dex"))
     out.writestr("classes6.dex", z.read("classes6.dex"))
 PY
 java -Xmx2g -jar "$tmp/apktool.jar" d -r -f -p "$tmp/framework" -o "$tmp/editor" "$tmp/patch_in.apk"
 python3 astra/build42.py "$tmp/editor"
+python3 astra/build43.py "$tmp/editor"
 java -Xmx2300m -jar "$tmp/apktool.jar" b -p "$tmp/framework" -o "$tmp/rebuilt.apk" "$tmp/editor"
 
 # Repack full Android 15 ARM64 APK preserving all native libs, models, and assets
@@ -63,14 +65,21 @@ import sys, zipfile
 from pathlib import Path
 sys.path.insert(0, str(Path("astra").resolve()))
 import build42
+build42.NEW_VER_CODE=43
+build42.NEW_VER_STR="1.0.43"
+def app_id(b,n):
+    return build42.exact(b,"astra7".encode("utf-16le"),"astra8".encode("utf-16le"),n)
+
 src, tmp = Path(sys.argv[1]), Path(sys.argv[2])
 with zipfile.ZipFile(src) as base, zipfile.ZipFile(tmp / "rebuilt.apk") as code, zipfile.ZipFile(tmp / "unsigned.apk", "w", compresslevel=6) as out:
     replacements = {
+        "classes3.dex": code.read("classes3.dex"),
         "classes4.dex": code.read("classes4.dex"),
         "classes6.dex": code.read("classes6.dex"),
         "classes7.dex": code.read("classes.dex"),
         "classes11.dex": (tmp / "java/classes.dex").read_bytes(),
-        "AndroidManifest.xml": build42.patch_manifest(base.read("AndroidManifest.xml")),
+        "AndroidManifest.xml": app_id(build42.patch_manifest(base.read("AndroidManifest.xml")),4),
+        "resources.arsc": app_id(base.read("resources.arsc"),1),
     }
     for info in base.infolist():
         name = info.filename
@@ -98,7 +107,7 @@ fi
 "$bt/apksigner" verify --verbose --print-certs "$out"
 "$bt/zipalign" -c -P 16 4 "$out"
 "$bt/aapt" dump badging "$out" > "$tmp/badging"
-grep -F "name='com.aistudio.glowmation.astra7' versionCode='42'" "$tmp/badging"
+grep -F "name='com.aistudio.glowmation.astra8' versionCode='43'" "$tmp/badging"
 grep -F "native-code: 'arm64-v8a'" "$tmp/badging"
 if grep -Fxq 'application-debuggable' "$tmp/badging"; then echo 'Unexpected debuggable APK'; exit 1; fi
 python3 astra/verify.py "$source_apk" "$out"
