@@ -11,6 +11,7 @@ def class_names(buf):
     return {string(integer(integer(68)+integer(off)*4))
             for off in range(integer(100),integer(100)+integer(96)*32,32)}
 with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2]) as built:
+    recovered = 'classes11.dex' in original.namelist()
     assert built.testzip() is None
     assert len(built.namelist())==len(set(built.namelist()))
     for path in original.namelist():
@@ -19,8 +20,11 @@ with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2]) as b
             assert class_names(before)==class_names(after),path
             if path=='classes4.dex':
                 for marker in [b'quick_keyframe_button',b'export_button',b'back_button',b'export_pause_button',b'resume_checkpoint_button',b'export_format_webm_alpha']:
-                    assert marker in before and (marker in after or marker in built.read("classes11.dex")),marker
+                    assert marker in before or (recovered and marker in original.read("classes11.dex")),marker
+                    assert marker in after or marker in built.read("classes11.dex"),marker
                 assert b'Canvas preview' in built.read('classes11.dex')
+        elif recovered and path in ('classes11.dex', 'assets/astra_portrait.jpg'):
+            continue
         elif path not in ['AndroidManifest.xml','resources.arsc','assets/starter_video.mp4'] and not path.startswith('META-INF/'):
             assert original.read(path)==built.read(path),path
     assert built.read('assets/astra_portrait.jpg')==(Path(__file__).resolve().parent.parent/'app/src/main/assets/astra_portrait.jpg').read_bytes()

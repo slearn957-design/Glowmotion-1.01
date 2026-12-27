@@ -38,3 +38,11 @@ The bottom toolbar retains the existing action order and labels with larger icon
 Run `bash astra/build.sh` from the repository with JDK 21, Android platform 36 and build tools 36.0.0, Python 3, curl, OpenSSL and unzip. Downloads are pinned by digest. The script runs policy and storage checks, builds and signs the APK, verifies its signature, ZIP data, alignment, DEX integrity, original classes, control identifiers and media assets. The workflow also runs an Android 15 emulator smoke test. The historical Gradle module alone does not reproduce the Astra edition.
 
 The standalone development build uses application ID `com.aistudio.glowmation.astra5`, version code 38, and separate project storage. Leave the previous editor installed to retain its projects. CI creates a temporary development signing key. For a series of updatable builds, supply the same private `ASTRA_KEYSTORE`, `ASTRA_ALIAS` and `ASTRA_PASSWORD` to the script each time. Keep these outside the repository.
+
+### Rebuilding when the gm-1.0 download is unavailable
+
+The build prefers the original .29 input, including a cached `first.apk`. With no such file and a failed download, it accepts the SHA-256 pinned Astra 1.3 release (or the same file cached as `astra-1.3.apk`). A digest mismatch stops the build. The fallback requires GNU patch. It restores the five decoded editor trees in a temporary directory, verifies their collective fingerprint against the original .29 sources, then runs the same integration and replaces the Astra code and samples. Neither APK is modified.
+
+`restore-1.3.patch.xz` is a compressed unified diff. To inspect it use `xz -dc astra/restore-1.3.patch.xz`. To regenerate, decode the five mapped DEX files with Apktool 2.12.1 as in stage.py into a (1.3) and b (.29), then diff the smali directories with `diff -ru` and compress with `xz -9`. The fingerprints use paths relative to the decode directory and SHA-256 digests of each file in sorted path order.
+
+Android 15 UI checks use disposable projects. The 144 × 256 playback clip is a six-second moving crop of the bundled portrait. The 360 × 800 test grid checks editing, crop, filter and export controls. These tests do not measure playback performance on a specific physical phone.

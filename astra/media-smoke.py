@@ -2,24 +2,7 @@
 import re,sys,time,pathlib,subprocess
 from smoke import adb, shell, inspect, tap, editor, pkg, out
 
-def load_clip():
-    path="/sdcard/Download/AstraPreview.mp4"
-    print(adb("push","astra/tall-test.mp4",path))
-    shell("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+path)
-    time.sleep(2)
-    tap(editor,'^Add Media$|^Add Video$')
-    tap(inspect("sheet"),"^Primary Video$")
-    picker=inspect("picker")
-    if not any('AstraPreview' in str(n.attrib) for n in picker):
-        tap(picker,"Show roots|Open navigation drawer|Show storage")
-        tap(inspect("roots"),"Downloads")
-        picker=inspect("download")
-    tap(picker,"^AstraPreview")
-    time.sleep(9)
-    loaded=inspect("loaded")
-    assert any(n.get('package')==pkg for n in loaded)
-    assert not any(n.get("text")=="Add a video to start editing" for n in loaded)
-    return loaded
+from smoke import load_clip
 
 def seek(nodes):
     w,h=map(int,re.findall(r'\d+',shell("wm","size"))[-2:])
@@ -91,8 +74,10 @@ try:
     filters=inspect("filter-preview")
     tap(filters,r"^CC\s*4$|^ROS. HDR$|^DARK$")
     inspect("filter-active")
-    print("Filter tray opened and CC 4 selected on the video.",flush=True)
+    print("Filter tray opened and Rosé HDR selected on the video.",flush=True)
 finally:
     logs=adb("logcat","-d","-b","crash",check=False).decode(errors="replace")
     print(logs[-2600:])
     (out/"media-crash.log").write_text(logs)
+    shell("am", "force-stop", pkg)
+    subprocess.run([sys.executable, "astra/playback-smoke.py"], check=True)

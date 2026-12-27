@@ -1,8 +1,10 @@
 """Fresh emulator only. Check Astra without touching an existing project."""
 import re, time, subprocess, pathlib, xml.etree.ElementTree as ET
 pkg="com.aistudio.glowmation.astra5"
-out=pathlib.Path("smoke")
-out.mkdir(exist_ok=True)
+import os
+out=pathlib.Path("smoke") / os.environ.get("ASTRA_CAPTURE_DIR", "")
+
+out.mkdir(exist_ok=True, parents=True)
 
 def adb(*args, check=True):
     return subprocess.run(["adb",*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=120,check=check).stdout
@@ -29,6 +31,25 @@ def tap(nodes, label):
             shell("input","tap",str((x+x1)//2),str((y+y1)//2))
             return
     raise AssertionError("Control missing: "+label)
+
+def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
+    path=f"/sdcard/Download/{title}.mp4"
+    print(adb("push",source,path))
+    shell("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+path)
+    time.sleep(2)
+    tap(editor,'^Add Media$|^Add Video$')
+    tap(inspect("sheet"),"^Primary Video$")
+    picker=inspect("picker")
+    if not any(title in str(n.attrib) for n in picker):
+        tap(picker,"Show roots|Open navigation drawer|Show storage")
+        tap(inspect("roots"),"Downloads")
+        picker=inspect("download")
+    tap(picker,"^"+re.escape(title))
+    time.sleep(9)
+    loaded=inspect("loaded")
+    assert any(n.get('package')==pkg for n in loaded)
+    assert not any(n.get("text")=="Add a video to start editing" for n in loaded)
+    return loaded
 
 print("Device ABIs",shell("getprop","ro.product.cpu.abilist"),flush=True)
 install=adb("install","-r","out/Glowmotion Astra 1.4.apk",check=False).decode()
