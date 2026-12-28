@@ -11,6 +11,10 @@ import static com.example.astra.Studio.*;
 /** One toolbar dispatch for both time tracks. Media callbacks are never used for a shot. */
 public final class Shots {
     public interface State extends CameraKeys.Editor {
+        String getSelectedClipId();
+        String getProjectId();
+        List<KeySync.Entry> getUndoStack();
+        void saveHistorySnapshot(String action);
         void setSelectedClipId(String id);
         void setSelectedTrackType(String type);
         void setActiveToolSetting(String value);
@@ -134,11 +138,7 @@ public final class Shots {
                 break;
             case "Key":
                 if(!l.active(t)){warn("Move the playhead into this layer");break;}
-                synchronized(r){
-                    if(l.track.containsKey(t))l.track.remove(t);
-                    else l.track.put(t,new Rig.Key(l.camera&&l.track.isEmpty()?new float[]{0,0,-5,0,0}:l.track.pose(t),false));
-                }
-                select(e,r,i);break;
+                KeySync.quick(e,r,t);break;
             case "Trim":
                 if(a!=null)trim(a,e,r,l,d,t);
                 break;

@@ -42,8 +42,9 @@ javac --release 11 -d "$tmp/tests" "$src/CanvasGeometry.java" "$src/PreviewPolic
 java -cp "$tmp/tests" com.example.astra.Checks
 java -cp "$tmp/tests" com.example.astra.CameraChecks
 javac --release 11 -cp "$android:$tmp/kotlin.jar:$tmp/ffmpeg.jar" -d "$tmp/compiled" "$src"/*.java
-javac --release 11 -cp "$tmp/compiled:$android:$tmp/kotlin.jar" -d "$tmp/tests" astra/LayerChecks.java
+javac --release 11 -cp "$tmp/compiled:$android:$tmp/kotlin.jar" -d "$tmp/tests" astra/LayerChecks.java astra/KeySyncChecks.java
 java -cp "$tmp/tests:$tmp/compiled:$android:$tmp/kotlin.jar" com.example.astra.LayerChecks
+java -cp "$tmp/tests:$tmp/compiled:$android:$tmp/kotlin.jar" com.example.astra.KeySyncChecks
 
 # Build updated classes11.dex
 jar cf "$tmp/changes.jar" -C "$tmp/compiled" .
@@ -64,6 +65,7 @@ PY
 java -Xmx2g -jar "$tmp/apktool.jar" d -r -f -p "$tmp/framework" -o "$tmp/editor" "$tmp/patch_in.apk"
 python3 astra/build42.py "$tmp/editor"
 python3 astra/build43.py "$tmp/editor"
+python3 astra/build44.py "$tmp/editor"
 java -Xmx2300m -jar "$tmp/apktool.jar" b -p "$tmp/framework" -o "$tmp/rebuilt.apk" "$tmp/editor"
 
 # Repack full Android 15 ARM64 APK preserving all native libs, models, and assets
@@ -72,8 +74,8 @@ import sys, zipfile
 from pathlib import Path
 sys.path.insert(0, str(Path("astra").resolve()))
 import build42
-build42.NEW_VER_CODE=43
-build42.NEW_VER_STR="1.0.43"
+build42.NEW_VER_CODE=44
+build42.NEW_VER_STR="1.0.44"
 def app_id(b,n):
     return build42.exact(b,"astra7".encode("utf-16le"),"astra8".encode("utf-16le"),n)
 
@@ -114,7 +116,7 @@ fi
 "$bt/apksigner" verify --verbose --print-certs "$out"
 "$bt/zipalign" -c -P 16 4 "$out"
 "$bt/aapt" dump badging "$out" > "$tmp/badging"
-grep -F "name='com.aistudio.glowmation.astra8' versionCode='43'" "$tmp/badging"
+grep -F "name='com.aistudio.glowmation.astra8' versionCode='44'" "$tmp/badging"
 grep -F "native-code: 'arm64-v8a'" "$tmp/badging"
 if grep -Fxq 'application-debuggable' "$tmp/badging"; then echo 'Unexpected debuggable APK'; exit 1; fi
 python3 astra/verify.py "$source_apk" "$out"

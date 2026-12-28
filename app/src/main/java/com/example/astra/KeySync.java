@@ -1,0 +1,157 @@
+package com.example.astra;
+
+import java.util.*;
+
+/** Project-time key operations shared by Move and the canvas diamond. */
+public final class KeySync {
+    private KeySync() {}
+
+    static Rig.Layer selected(Rig r, String type) {
+        int i=r.selectedIndex;
+        if (i<0 || i>=r.layers.size()) return null;
+        Rig.Layer l=r.layers.get(i);
+        return (l.camera ? Shots.CAM : Shots.NIL).equals(type) ? l : null;
+    }
+
+    static boolean has(Rig.Layer l,int ms) {
+        return l!=null && l.active(ms) && l.track.containsKey(ms);
+    }
+
+    static float[] pose(Rig.Layer l,int ms) {
+        return l.camera && l.track.isEmpty() ? new float[]{0,0,-5,0,0} : l.track.pose(ms);
+    }
+
+    static void toggle(Rig.Layer l,int ms) {
+        if (l==null || !l.active(ms)) return;
+        if (has(l,ms)) l.track.remove(ms);
+        else l.track.put(ms,new Rig.Key(pose(l,ms),false));
+    }
+
+    // -1 means the original media / legacy camera lookup must handle the request.
+    public static int shot(Shots.State e,String target,float seconds) {
+        if (!Shots.CAM.equals(target) && !Shots.NIL.equals(target)) return -1;
+        if (!target.equals(e.getSelectedTrackType())) return 0;
+        Rig r=Rig.load(e.getProjectId());
+        synchronized(r) {return has(selected(r,target),Rig.ms(seconds)) ? 1 : 0;}
+    }
+
+    private static boolean visual(Shots.State e,String id) {
+        String kind=e.getSelectedTrackType();
+        return id!=null && id.equals(e.getSelectedClipId()) &&
+            ("main".equals(kind) || "overlay".equals(kind) || kind==null);
+    }
+
+    public static boolean depth(Shots.State e,String id,float seconds) {
+        if (!visual(e,id)) return false;
+        Rig r=Rig.load(e.getProjectId());
+        synchronized(r) {
+            Rig.Track t=r.planes.get(id);
+            return t!=null && t.containsKey(Rig.ms(seconds));
+        }
+    }
+
+    // If both XY and Z exist at this time, attach Z to the existing media
+    // history entry. A Z-only key must never fall through to "Add Keyframe".
+    public static boolean removeDepth(Shots.State e,String id,boolean withMedia) {
+        float seconds=e.getCurrentTimeSecs();
+        if (!depth(e,id,seconds)) return false;
+        Rig r=Rig.load(e.getProjectId());
+        int ms=Rig.ms(seconds);
+        Change undo=new Change(r,!withMedia);
+        synchronized(r) {
+            Rig.Track t=r.planes.get(id);
+            undo.recall(t,ms,t.remove(ms));
+        }
+        if (withMedia) attachLast(e,undo);
+        else record(e,undo,"Remove Keyframe");
+        r.save(e.getProjectId());
+        e.astraRefresh();
+        return true;
+    }
+
+    /** Attached only to the corresponding native undo entry, never persisted.
+     * Track identity prevents edits landing on a replacement layer or clip. */
+    public interface Entry {
+        Change keyChange();
+        void setKeyChange(Change change);
+    }
+    public static final class Change {
+        final Rig rig;
+        final boolean keysOnly;
+        final Map<Rig.Track,Map<Integer,Rig.Key>> values=new IdentityHashMap<>();
+        Change(Rig r,boolean only){rig=r;keysOnly=only;}
+        void recall(Rig.Track t,int ms,Rig.Key key) {
+            values.computeIfAbsent(t,ignored->new HashMap<>()).put(ms,key);
+        }
+        void attach(Entry entry) {
+            if (entry!=null && !values.isEmpty()) entry.setKeyChange(this);
+        }
+        Change reverse() {
+            Change back=new Change(rig,keysOnly);
+            synchronized(rig) {
+                values.forEach((track,keys)->{
+                    boolean live=false;
+                    for (Rig.Layer layer:rig.layers) if (layer.track==track) live=true;
+                    for (Rig.Track plane:rig.planes.values()) if (plane==track) live=true;
+                    if (!live) return;
+                    keys.forEach((ms,old)->{
+                        back.recall(track,ms,track.get(ms));
+                        if (old==null) track.remove(ms); else track.put(ms,old);
+                    });
+                });
+            }
+            return back;
+        }
+    }
+    static void attachLast(Shots.State e,Change change) {
+        List<Entry> stack=e.getUndoStack();
+        if (!stack.isEmpty()) change.attach(stack.get(stack.size()-1));
+    }
+    static void record(Shots.State e,Change change,String action) {
+        if (change.values.isEmpty()) return;
+        List<Entry> prior=e.getUndoStack();
+        e.saveHistorySnapshot(action);
+        if (prior!=e.getUndoStack()) attachLast(e,change);
+    }
+    static void apply(Shots.State e,Rig r,Rig.Layer l,Rig.Track before) {
+        Change change=new Change(r,true);
+        synchronized(r) {
+            Set<Integer> times=new HashSet<>(before.keySet());
+            times.addAll(l.track.keySet());
+            for (int t:times) {
+                Rig.Key a=before.get(t), b=l.track.get(t);
+                if (a==b || (a!=null && b!=null && a.jump==b.jump && Arrays.equals(a.p,b.p))) continue;
+                change.recall(l.track,t,a);
+            }
+        }
+        record(e,change,l.label()+" Move");
+        r.save(e.getProjectId());
+        e.astraRefresh();
+    }
+    static void quick(Shots.State e,Rig r,int ms) {
+        Change change=new Change(r,true);
+        boolean remove;
+        synchronized(r) {
+            Rig.Layer l=selected(r,e.getSelectedTrackType());
+            if (l==null || !l.active(ms)) return;
+            remove=has(l,ms);
+            change.recall(l.track,ms,l.track.get(ms));
+            toggle(l,ms);
+        }
+        record(e,change,remove?"Remove Keyframe":"Add Keyframe");
+        r.save(e.getProjectId());
+        e.astraRefresh();
+    }
+
+    public static boolean restore(Shots.State e,Entry target,Entry opposite) {
+        Change change=target.keyChange();
+        if (change==null) return false;
+        if (change.rig==Rig.load(e.getProjectId())) {
+            opposite.setKeyChange(change.reverse());
+            change.rig.save(e.getProjectId());
+            e.astraRefresh();
+        }
+        // A shot-only change must not restore stale media, selection or time.
+        return change.keysOnly;
+    }
+}

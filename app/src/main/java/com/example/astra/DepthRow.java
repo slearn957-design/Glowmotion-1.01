@@ -38,9 +38,15 @@ public final class DepthRow implements Function1<Context, View> {
         }
     }
 
-    public static void commit(Object editor) {
+    public static void commit(Object editor, KeySync.Entry entry) {
         Draft draft = drafts.remove(editor);
-        if (draft != null) draft.rig.save(draft.projectId);
+        if (draft == null) return;
+        KeySync.Change change=new KeySync.Change(draft.rig,entry==null);
+        draft.before.forEach((id,keys)->keys.forEach((ms,key)->
+            change.recall(draft.rig.plane(id),ms,key)));
+        if (entry!=null) change.attach(entry);
+        else KeySync.record((Shots.State)editor,change,"Move");
+        draft.rig.save(draft.projectId);
     }
 
     public static void discard(Object editor) {

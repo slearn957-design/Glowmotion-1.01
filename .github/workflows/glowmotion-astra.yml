@@ -72,7 +72,7 @@ jobs:
           path: smoke/
           if-no-files-found: ignore
   publish:
-    if: success() && startsWith(github.event.head_commit.message, 'Publish tested Astra build 43')
+    if: success() && startsWith(github.event.head_commit.message, 'Publish tested Astra build 44')
     needs: [package, smoke]
     runs-on: ubuntu-latest
     permissions:
@@ -86,8 +86,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          cp 'Glowmotion Astra 1.4.apk' Glowmotion.Astra.1.4.b43.apk
-          gh release create astra-1.4-b43 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Glowmotion Astra 1.4 · Build 43' --latest=false --prerelease \
-            --notes 'ARM64. Separate Camera and Null strips with timed cuts, grouped motion, camera yaw and pitch. System black and white themes. Revised overlay boundaries and 120 FPS scheduling. Preserves B42 preview handling. Installs alongside B42. Keep your old app and projects.' \
-            Glowmotion.Astra.1.4.b43.apk
+          cp 'Glowmotion Astra 1.4.apk' Glowmotion.Astra.1.4.b44.apk
+          gh release create astra-1.4-b44 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Glowmotion Astra 1.4 · Build 44' --latest=false --prerelease \
+            --notes 'ARM64, Android 15 emulator tested. Move and the canvas keyframe button share Camera and Null keys, with matching add/remove indicators and undo/redo. Includes overlay depth key handling. Installation warning - this development build has the same package as B43 but a new signing certificate. It cannot update B43 in place. Keep B43 and your local projects installed. Use a separate test device for B44.' \
+            Glowmotion.Astra.1.4.b44.apk

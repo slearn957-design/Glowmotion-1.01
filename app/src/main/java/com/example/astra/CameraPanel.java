@@ -42,7 +42,7 @@ public final class CameraPanel {
         text(top,layer.label(),null);
         key=text(top,"+ Key",this::toggle);
         text(top,"Cancel",dialog::dismiss);
-        text(top,"Apply",()->{applied=true;rig.save(Rig.name(e));dialog.dismiss();});
+        text(top,"Apply",()->{applied=true;KeySync.apply((Shots.State)e,rig,layer,before);dialog.dismiss();});
         ruler=new Ruler();
         root.addView(ruler,-1,dp(a,layer.camera?18:28));
         LinearLayout timing=row(root);
@@ -95,8 +95,7 @@ public final class CameraPanel {
     }
     void go(int ms){time=Math.max(0,Math.min(duration,ms)); e.setCurrentTimeSecs(time/1000f);refresh();}
     float[] pose(){
-        if(layer.track.isEmpty()&&layer.camera)return new float[]{0,0,-5,0,0};
-        return layer.track.pose(time);
+        return KeySync.pose(layer,time);
     }
     void write(int axis,float n){
         if(!layer.active(time))return;
@@ -108,8 +107,7 @@ public final class CameraPanel {
     void toggle(){
         if(!layer.active(time))return;
         synchronized(rig){
-            if(layer.track.containsKey(time))layer.track.remove(time);
-            else layer.track.put(time,new Rig.Key(pose(),false));
+            KeySync.toggle(layer,time);
         }
         refresh();get(e,"astraRefresh");
     }
@@ -117,7 +115,7 @@ public final class CameraPanel {
         float[] p=pose();
         seek.setProgress(time);ruler.invalidate();
         clock.setText(String.format(Locale.ROOT,"%.2fs",time/1000f));
-        key.setText(layer.track.containsKey(time)?"− Key":"+ Key");
+        key.setText(KeySync.has(layer,time)?"− Key":"+ Key");
         boolean enabled=layer.active(time);
         key.setEnabled(enabled);key.setAlpha(enabled?1f:.35f);
         for(int i=0;i<axes.length&&axes[i]!=null;i++){

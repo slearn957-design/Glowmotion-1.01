@@ -2,6 +2,8 @@
 import re,sys,time,subprocess
 from smoke import adb, shell, inspect, tap, pkg, out, load_clip, depth_slider
 
+from key_ui import quick, diamond
+
 def seek(nodes):
     w,h=map(int,re.findall(r'\d+',shell("wm","size"))[-2:])
     play=next(n for n in nodes if "Play Control" in str(n.attrib))
@@ -60,6 +62,15 @@ try:
     tap(saved, "^Discard$")
     pip=inspect("pip-restored")
     print("PIP depth changed, was discarded, applied and still matched after reopen.",flush=True)
+    pip=quick(pip,True,"pip-canvas-removed")
+    tap(pip,"^Move$")
+    cleared=inspect("pip-cleared")
+    assert any(n.get("text")=="0.00" for n in cleared)
+    tap(cleared,"^Discard$")
+    pip=quick(inspect("pip-zero"),False,"pip-canvas-added")
+    pip=quick(pip,True,"pip-canvas-cleared")
+    assert any(n.get("text")=="Crop" for n in pip)
+    print("Overlay Z-only removal, native key add/remove and clip survival passed",flush=True)
     tap(pip,"^Crop$")
     crop=inspect("crop-free")
     tap(crop,"^1:1$")
