@@ -86,6 +86,17 @@ try:
     print(shell("am","start","-W","-n",pkg+"/com.example.MainActivity"))
     time.sleep(4)
     home=inspect("home")
+    # Android 15 Pixel 6 images can briefly surface the launcher watchdog over
+    # the newly started activity. Dismiss only that transient dialog and wait
+    # for Astra's own accessibility tree; do not weaken any later assertions.
+    for _ in range(4):
+        if any(n.get("package")==pkg for n in home) or any("Preview" in (n.get("text","")+n.get("content-desc","")) for n in home):
+            break
+        if any((n.get("text") or "").strip() in ("Wait","Close app") for n in home):
+            try: tap(home,"^Wait$")
+            except AssertionError: pass
+        time.sleep(2)
+        home=inspect("home-ready-"+str(_))
     if not reuse and os.environ.get("ASTRA_SUITE","camera")=="camera":
         tap(home,"Preview.*Detail|Preview.*Balanced")
         tap(inspect("modes"),"Smooth")
