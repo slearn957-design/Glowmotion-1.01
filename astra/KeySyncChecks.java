@@ -144,10 +144,22 @@ public final class KeySyncChecks {
         float scrolled=Math.round(.171f*zoomed)/zoomed;
         check(KeySync.scrub(e,scrolled,zoomed)==.171f);
         check(KeySync.scrub(e,scrolled+2/zoomed,zoomed)==scrolled+2/zoomed);
+        check(!KeySync.move(target,171,180));
+        check(!KeySync.move(target,171,170));
+        Rig.Track beforeMove=new Rig.Track();
+        beforeMove.putAll(target.track);
+        Rig.Key movedKey=target.track.get(171);
+        check(KeySync.move(target,171,192));
+        KeySync.apply(e,r,target,beforeMove);
+        check(!KeySync.has(target,171) && target.track.get(192)==movedKey);
+        Item redoMove=new Item();
+        check(KeySync.restore(e,last(),redoMove) && target.track.get(171)==movedKey);
+        check(KeySync.restore(e,redoMove,new Item()) && target.track.get(192)==movedKey);
+        check(other.track.containsKey(165));
         kind="overlay";
         clip="selected";
         media=Arrays.asList(new Point(.09f,clip), new Point(.1f,clip), new Point(.1742f,clip),
-                            new Point(.18f,"other"), new Point(.60f,clip));
+                            new Point(.18f,"other"), new Point(.601f,clip));
         r.plane(clip).put(177,new Rig.Key(new float[3],false));
         ms=0;
         check(KeySync.jump(e,true) && ms==100);

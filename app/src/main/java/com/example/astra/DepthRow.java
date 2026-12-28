@@ -83,11 +83,13 @@ public final class DepthRow implements Function1<Context, View> {
     private static final class Controls extends LinearLayout {
         private final TextView value;
         private final SeekBar slider;
+        private final TextView rotation;
         private Object editor;
         private Rig rig;
         private String projectId;
         private String clipId;
         private int time;
+        private boolean active;
         private boolean dragging;
 
         Controls(Context context) {
@@ -117,6 +119,14 @@ public final class DepthRow implements Function1<Context, View> {
             value.setTextSize(12);
             addView(value, new LayoutParams(Studio.dp(context, 44), -2));
 
+            rotation = new TextView(context);
+            rotation.setText("3D Rotation");
+            rotation.setTextSize(12);
+            rotation.setTextColor(Shots.accent());
+            rotation.setGravity(Gravity.CENTER);
+            rotation.setOnClickListener(v -> rotationDialog());
+            addView(rotation, new LayoutParams(Studio.dp(context, 78), Studio.dp(context, 44)));
+
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onStartTrackingTouch(SeekBar bar) {
                     dragging = true;
@@ -125,13 +135,13 @@ public final class DepthRow implements Function1<Context, View> {
                     dragging = false;
                 }
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                    if (!fromUser || rig == null || clipId == null) return;
+                    if (!fromUser || !active) return;
                     setDepth(progress+MIN_Z);
                 }
             });
             value.setOnClickListener(v -> {
                 android.app.Activity a=Studio.foreground();
-                if(a==null||rig==null||clipId==null)return;
+                if(a==null || !active)return;
                 android.widget.EditText field=new android.widget.EditText(a);
                 field.setInputType(0x3002);
                 field.setTextColor(Shots.ink());
@@ -148,18 +158,78 @@ public final class DepthRow implements Function1<Context, View> {
             });
         }
 
-        private void setDepth(int depth){
+        private void setDepth(int depth) {
+            float[] pose = getPose();
+            pose[2] = depth / 100f;
+            setPose(pose);
+            display(depth);
+        }
+
+        private float[] getPose() {
+            synchronized (rig) {
+                Rig.Track track = rig.planes.get(clipId);
+                return track == null ? new float[6] : track.pose(time);
+            }
+        }
+
+        private void setPose(float[] pose) {
+            if (!active) return;
             synchronized (rig) {
                 Rig.Track track = rig.plane(clipId);
-                float[] pose = track.pose(time);
-                Rig.Key key = track.get(time);
+                Rig.Key previous = track.get(time);
                 drafts.computeIfAbsent(editor, ignored -> new Draft(projectId, rig))
-                      .remember(clipId, time, key);
-                pose[2] = depth / 100f;
-                track.put(time, new Rig.Key(pose, key != null && key.jump));
+                      .remember(clipId, time, previous);
+                track.put(time, new Rig.Key(pose, previous != null && previous.jump));
             }
-            display(depth);
             Studio.get(editor, "astraRefresh");
+        }
+
+        private void rotationDialog() {
+            android.app.Activity activity=Studio.foreground();
+            if (activity == null || !active) return;
+            String selected = clipId;
+            int savedTime = time;
+            LinearLayout fields = new LinearLayout(activity);
+            fields.setOrientation(VERTICAL);
+            int padding = Studio.dp(activity, 18);
+            fields.setPadding(padding, 0, padding, 0);
+            android.widget.EditText[] values = new android.widget.EditText[3];
+            float[] pose = getPose();
+            String[] names = {"Pitch", "Yaw", "Roll"};
+            for (int i=0; i<values.length; i++) {
+                TextView label = new TextView(activity);
+                label.setText(names[i]);
+                label.setTextColor(Shots.ink());
+                fields.addView(label);
+                android.widget.EditText field = new android.widget.EditText(activity);
+                field.setInputType(0x3002);
+                field.setTextColor(Shots.ink());
+                field.setText(Float.toString(pose[i+3]));
+                field.setContentDescription(names[i]);
+                values[i] = field;
+                fields.addView(field);
+            }
+            android.app.AlertDialog dialog = Shots.dialog(activity).setTitle("3D Rotation")
+                .setView(fields).setNegativeButton("Cancel", null).setPositiveButton("Apply", null).show();
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (!active || savedTime != time || !selected.equals(clipId)) {
+                    dialog.dismiss();
+                    return;
+                }
+                float[] update = getPose();
+                for (int i=0; i<values.length; i++) {
+                    try {
+                        float degrees=Float.parseFloat(values[i].getText().toString().replace(',','.'));
+                        if (!Float.isFinite(degrees) || Math.abs(degrees)>360) throw new NumberFormatException();
+                        update[i+3] = degrees;
+                    } catch (NumberFormatException invalid) {
+                        values[i].setError("Enter degrees from −360 to 360");
+                        return;
+                    }
+                }
+                setPose(update);
+                dialog.dismiss();
+            });
         }
 
         @Override
@@ -181,8 +251,9 @@ public final class DepthRow implements Function1<Context, View> {
                 if (track == null || track.equals("main")) clip = Studio.get(state, "getActiveMainClip");
             }
             String track = clip == null ? "" : (String) Studio.get(clip, "getTrackType");
-            boolean visual = "main".equals(track) || "overlay".equals(track);
+            boolean visual = "main".equals(track) || "overlay".equals(track) || "text".equals(track);
             setVisibility(visual ? VISIBLE : GONE);
+            active = false;
             if (!visual) {
                 clipId = null;
                 return;
@@ -190,6 +261,12 @@ public final class DepthRow implements Function1<Context, View> {
             projectId = Rig.name(state);
             clipId = (String) Studio.get(clip, "getId");
             time = Rig.ms(Studio.num(state, "CurrentTimeSecs"));
+            Shots.Timed timed = (Shots.Timed)clip;
+            active = time >= Rig.ms(timed.getStartSecs())
+                && time <= Rig.ms(timed.getStartSecs()+timed.getDurationSecs());
+            slider.setEnabled(active);
+            value.setEnabled(active);
+            rotation.setEnabled(active);
             rig = Rig.load(projectId);
             int depth;
             synchronized (rig) {

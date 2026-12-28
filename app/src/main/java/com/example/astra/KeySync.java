@@ -36,6 +36,12 @@ public final class KeySync {
         synchronized(r) {return has(selected(r,target),Rig.ms(seconds)) ? 1 : 0;}
     }
 
+    static boolean move(Rig.Layer layer, int from, int to) {
+        if (!has(layer, from) || !layer.active(to) || layer.track.containsKey(to)) return false;
+        layer.track.put(to, layer.track.remove(from));
+        return true;
+    }
+
     public static boolean sameTime(float a, float b) {
         return Rig.ms(a) == Rig.ms(b);
     }
@@ -64,7 +70,7 @@ public final class KeySync {
         synchronized (rig) {
             Rig.Track track = rig.planes.get(id);
             if (track != null && start < end) {
-                for (int ms : track.subMap(start, true, end, false).keySet()) {
+                for (int ms : track.subMap(start, true, end, true).keySet()) {
                     times.put(ms, ms / 1000f);
                 }
             }
@@ -72,7 +78,7 @@ public final class KeySync {
         for (CameraKeys.Point key : editor.getCustomKeyframesList()) {
             float seconds = key.getTimeSecs();
             int ms = Rig.ms(seconds);
-            if (ms >= start && ms < end && editor.astraBelongs(key, kind == null ? "main" : kind, id)) {
+            if (ms >= start && ms <= end && editor.astraBelongs(key, kind == null ? "main" : kind, id)) {
                 times.put(ms, seconds);
             }
         }
@@ -110,10 +116,38 @@ public final class KeySync {
         return nearest;
     }
 
+    /** Adds depth/rotation diamonds to the ruler only. Native transforms
+     * and project serialization continue to see the original media list. */
+    public static List<CameraKeys.Point> timelineKeys(Shots.State editor, List<?> clips, String track) {
+        List<CameraKeys.Point> stored = editor.getCustomKeyframesList();
+        Rig rig = Rig.load(editor.getProjectId());
+        synchronized (rig) {
+            if (rig.planes.isEmpty()) return stored;
+            List<CameraKeys.Point> markers = new ArrayList<>(stored);
+            for (Object media : clips) {
+                String id = (String)Studio.get(media, "getId");
+                Rig.Track plane = rig.planes.get(id);
+                if (plane == null || plane.isEmpty()) continue;
+                Shots.Timed clip = (Shots.Timed)media;
+                int start = Rig.ms(clip.getStartSecs());
+                int end = Rig.ms(clip.getStartSecs() + clip.getDurationSecs());
+                if (start >= end) continue;
+                Set<Integer> marked = new HashSet<>();
+                for (CameraKeys.Point key : stored) {
+                    if (editor.astraBelongs(key, track, id)) marked.add(Rig.ms(key.getTimeSecs()));
+                }
+                for (int ms : plane.subMap(start, true, end, true).keySet()) {
+                    if (!marked.contains(ms)) markers.add(editor.astraMarker(ms/1000f, track, id));
+                }
+            }
+            return markers;
+        }
+    }
+
     private static boolean visual(Shots.State e,String id) {
         String kind=e.getSelectedTrackType();
         return id!=null && id.equals(e.getSelectedClipId()) &&
-            ("main".equals(kind) || "overlay".equals(kind) || kind==null);
+            ("main".equals(kind) || "overlay".equals(kind) || "text".equals(kind) || kind==null);
     }
 
     public static boolean depth(Shots.State e,String id,float seconds) {

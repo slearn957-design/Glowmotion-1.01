@@ -61,6 +61,11 @@ patch('toggleOrUpdateKeyframe', '''    sub-float v17, v17, v18
     move-result v17
     if-eqz v17, :cond_11''')
 
+# Only the editor wrappers use edit view state. Export keeps the active shot.
+before = 'Lcom/example/astra/Rig;->project(Ljava/lang/String;FLjava/lang/String;IFZ)F'
+assert text.count(before) == 8
+text = text.replace(before, before.replace('->project(', '->projectEdit('))
+
 src.write_text(text + f"""
 .method public final astraSelectedClip(){timed}
     .locals 1
@@ -123,3 +128,54 @@ block = block[:first] + f'''    invoke-static {{v4, v14}}, {sync}->sameTime(FF)Z
 assert block.count('    if-gez v4, :cond_2') == 1
 block = block.replace('    if-gez v4, :cond_2', '    if-eqz v4, :cond_2')
 src.write_text(text[:start] + block + text[end:])
+
+# Create ruler-only diamonds for 3D media properties. These synthetic markers
+# are never read by native pose evaluation or written into project data.
+src = ui / 'VideoEditorState.smali'
+with src.open('a') as stream:
+    stream.write(f"""
+.method public final astraMarker(FLjava/lang/String;Ljava/lang/String;){point}
+    .locals 15
+    new-instance v0, {key}
+    move/from16 v1, p1
+    move-object/from16 v2, p2
+    const/4 v3, 0x0
+    const/4 v4, 0x0
+    const/high16 v5, 0x3f800000
+    const/4 v6, 0x0
+    const/high16 v7, 0x3f800000
+    const/high16 v8, 0x3f800000
+    move-object/from16 v9, p3
+    const/4 v10, 0x1
+    const/4 v11, 0x0
+    const/4 v12, 0x0
+    const/4 v13, 0x0
+    const/4 v14, 0x0
+    invoke-direct/range {{v0 .. v14}}, {key}-><init>(FLjava/lang/String;FFFFFFLjava/lang/String;ZZZZZ)V
+    return-object v0
+.end method
+""")
+
+src = ui / 'EditorTimelineSequencerKt.smali'
+text = src.read_text()
+for line, track in ((1144, 'Main'), (1272, 'Overlay'), (1315, 'Text')):
+    before = f'    .line {line}\n    invoke-virtual {{v13}}, {editor}->getCustomKeyframesList()Ljava/util/List;'
+    assert text.count(before) == 1, line
+    text = text.replace(before, before.replace('getCustomKeyframesList','astra'+track+'Markers'))
+src.write_text(text)
+
+src = ui / 'VideoEditorState.smali'
+with src.open('a') as stream:
+    for track in ('Main', 'Overlay', 'Text'):
+        stream.write(f"""
+.method public final astra{track}Markers()Ljava/util/List;
+    .locals 2
+    invoke-virtual {{p0}}, {editor}->astraObserve()V
+    invoke-virtual {{p0}}, {editor}->get{track}Clips()Ljava/util/List;
+    move-result-object v0
+    const-string v1, "{track.lower()}"
+    invoke-static {{p0, v0, v1}}, {sync}->timelineKeys({state}Ljava/util/List;Ljava/lang/String;)Ljava/util/List;
+    move-result-object v0
+    return-object v0
+.end method
+""")

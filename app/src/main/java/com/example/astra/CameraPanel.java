@@ -26,9 +26,10 @@ public final class CameraPanel {
     final TextView[] labels=new TextView[6];
     final String[] names={"X","Y","Z","Pitch","Yaw","Roll"};
     final int[] span={3000,3000,3000,360,360,360};
-    final TextView key,clock;
+    final TextView key,clock,component;
+    final LinearLayout[] axisRows=new LinearLayout[6];
     int time;
-    boolean applied;
+    boolean applied,rotation;
     final Ruler ruler;
     CameraPanel(Activity activity,CameraKeys.Editor editor,int index,int unused){
         a=activity;e=editor;rig=Rig.load(Rig.name(e));layer=rig.layers.get(index);
@@ -41,30 +42,26 @@ public final class CameraPanel {
         LinearLayout top=row(root);
         text(top,layer.label(),null);
         key=text(top,"+ Key",this::toggle);
+        component=text(top,"Position",this::switchComponent);
         text(top,"Cancel",dialog::dismiss);
         text(top,"Apply",()->{applied=true;KeySync.apply((Shots.State)e,rig,layer,before);dialog.dismiss();});
+        for(int i=0;i<top.getChildCount();i++)top.getChildAt(i).getLayoutParams().height=dp(a,44);
         ruler=new Ruler();
-        root.addView(ruler,-1,dp(a,layer.camera?18:28));
+        root.addView(ruler,-1,dp(a,layer.camera?16:22));
         LinearLayout timing=row(root);
         text(timing,"◀",()->go(time-frame()));
         seek=new SeekBar(a);seek.setMax(duration);seek.setContentDescription("Timeline");
         timing.addView(seek,new LinearLayout.LayoutParams(0,dp(a,36),4f));
-        clock=text(timing,"",null);clock.setTextSize(10);
+        clock=text(timing,"",this::timeDialog);clock.setTextSize(11);
         text(timing,"▶",()->go(time+frame()));
         seek.setOnSeekBarChangeListener(new Drag(){void change(int p){go(p);}});
         ScrollView sc=new ScrollView(a);
         LinearLayout values=column();sc.addView(values);
         root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
         for(int i=0;i<axes.length;i++){
-            if (i == 0 || i == 3) {
-                TextView group = new TextView(a);
-                group.setText(i == 0 ? "Position" : "Rotation");
-                group.setTextColor(Shots.ink());
-                group.setTypeface(Typeface.DEFAULT_BOLD);
-                values.addView(group, -1, dp(a, 24));
-            }
             int axis=i;
-            LinearLayout row=row(values);
+            LinearLayout row=axisRows[i]=row(values);
+            row.setVisibility(i<3?View.VISIBLE:View.GONE);
             TextView label=labels[i]=text(row,names[i],()->number(axis));
             label.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
             label.setLayoutParams(new LinearLayout.LayoutParams(dp(a,117),dp(a,38)));
@@ -83,6 +80,14 @@ public final class CameraPanel {
         });
         refresh();
     }
+    void switchComponent() {
+        rotation=!rotation;
+        component.setText(rotation?"Rotation":"Position");
+        component.setContentDescription(rotation ? "Rotation controls, switch to Position" :
+                                                   "Position controls, switch to Rotation");
+        for(int i=0;i<axisRows.length;i++)axisRows[i].setVisibility((i>=3)==rotation?View.VISIBLE:View.GONE);
+    }
+
     int frame(){
         String fps=String.valueOf(get(e,"getSelectedFps")).replaceAll("[^0-9]","");
         try{return Math.round(1000f/Math.max(1,Integer.parseInt(fps)));}catch(Exception ignored){return 17;}
@@ -100,6 +105,44 @@ public final class CameraPanel {
                 }catch(NumberFormatException bad){Shots.warn("Value outside slider range");}
             }).show();
     }
+    void timeDialog() {
+        EditText field=new EditText(a);
+        field.setTextColor(Shots.ink());
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        field.setText(String.format(Locale.ROOT,"%.3f",time/1000f));
+        field.selectAll();
+        AlertDialog.Builder builder=Shots.dialog(a).setTitle("Time in seconds").setView(field)
+            .setNegativeButton("Cancel",null).setPositiveButton("Seek",null);
+        if(KeySync.has(layer,time))builder.setNeutralButton("Move key",null);
+        AlertDialog popup=builder.show();
+        popup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->changeTime(popup,field,false));
+        if(KeySync.has(layer,time))popup.getButton(AlertDialog.BUTTON_NEUTRAL)
+            .setOnClickListener(v->changeTime(popup,field,true));
+    }
+
+    void changeTime(AlertDialog popup, EditText field, boolean move) {
+        float seconds;
+        try {
+            seconds=Float.parseFloat(field.getText().toString().replace(',','.'));
+            if(!Float.isFinite(seconds) || seconds<0 || seconds>duration/1000f)throw new NumberFormatException();
+        }catch(NumberFormatException invalid){
+            field.setError("Enter a time within the project");
+            return;
+        }
+        int target=Rig.ms(seconds);
+        if(move) {
+            synchronized(rig) {
+                if(!KeySync.move(layer,time,target)) {
+                    field.setError("Choose a free time inside this layer");
+                    return;
+                }
+            }
+            get(e,"astraRefresh");
+        }
+        go(target);
+        popup.dismiss();
+    }
+
     void go(int ms){time=Math.max(0,Math.min(duration,ms)); e.setCurrentTimeSecs(time/1000f);refresh();}
     float[] pose(){
         return KeySync.pose(layer,time);
@@ -123,7 +166,7 @@ public final class CameraPanel {
     void refresh(){
         float[] p=pose();
         seek.setProgress(time);ruler.invalidate();
-        clock.setText(String.format(Locale.ROOT,"%.2fs",time/1000f));
+        clock.setText(String.format(Locale.ROOT,"%.3fs",time/1000f));
         key.setText(KeySync.has(layer,time)?"− Key":"+ Key");
         boolean enabled=layer.active(time);
         key.setEnabled(enabled);key.setAlpha(enabled?1f:.35f);

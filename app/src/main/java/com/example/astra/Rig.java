@@ -97,6 +97,8 @@ public final class Rig {
     int nextCam = 1, nextNull = 1;
     int selectedIndex = 0;
     boolean configured;
+    ScenePose editView;
+    boolean orthographicEditView;
 
     Rig() {}
 
@@ -403,12 +405,22 @@ public final class Rig {
     }
 
     public static float project(String id, float time, String type, int axis, float base, boolean cameraEnabled) {
+        return project(id, time, type, axis, base, cameraEnabled, false);
+    }
+
+    public static float projectEdit(String id, float time, String type, int axis, float base, boolean cameraEnabled) {
+        return project(id, time, type, axis, base, cameraEnabled, true);
+    }
+
+    private static float project(String id, float time, String type, int axis, float base,
+                                 boolean cameraEnabled, boolean editing) {
         if (id == null) return base;
         Rig r = load(id);
         synchronized (r) {
             int t = ms(time);
             Track plane = r.planes.get(type);
-            if (!cameraEnabled) {
+            ScenePose viewpoint = editing ? r.editView : null;
+            if (!cameraEnabled && viewpoint == null) {
                 if (axis == 2 && plane != null) {
                     double depth = Math.max(1, 1000 + 200*plane.at(t, 2));
                     return (float) Math.min(10, Math.max(.1, 1000 / depth));
@@ -418,18 +430,35 @@ public final class Rig {
             if (plane == null) plane = r.tracks[2];
             Layer shot = r.cameraAt(t);
             // Manual pan, zoom and roll belong to the first camera.
-            if (!r.layers.isEmpty() && (shot == null || shot.number != 1)) base = axis == 2 ? 1 : 0;
-            if (shot != null && axis == 2) base *= shot.crop * .01f;
-            ScenePose camera = r.cameraPose(t, shot);
+            if (viewpoint != null || (!r.layers.isEmpty() && (shot == null || shot.number != 1))) {
+                base = axis == 2 ? 1 : 0;
+            }
+            if (viewpoint == null && shot != null && axis == 2) base *= shot.crop * .01f;
+            ScenePose camera = viewpoint == null ? r.cameraPose(t, shot) : viewpoint;
             ScenePose object = ScenePose.from(plane.pose(t));
             Track parent = r.parentAt(t, type);
             if (!parent.isEmpty()) object = ScenePose.from(parent.pose(t)).child(object);
-            if (axis == 3) return base + object.rollRelativeTo(camera);
-            ScenePose.Point center = camera.local(object.origin);
+            PlaneProjection projection = new PlaneProjection(object, camera);
+            if (axis == 3) return base + projection.roll();
+            ScenePose.Point center = projection.center;
+            if (viewpoint != null && r.orthographicEditView) {
+                if (axis == 2) return 1;
+                return (float) (axis == 0 ? center.x : center.y);
+            }
             if (center.z < ScenePose.NEAR) return axis == 0 ? 1000000f : axis == 2 ? .1f : 0;
             if (axis == 2) return (float) Math.min(10, Math.max(.1, base * ScenePose.FOCAL_LENGTH / center.z));
             return base + (float) (axis == 0 ? center.x : center.y);
         }
+    }
+
+    synchronized void editView(Float pitch, float yaw, boolean orthographic) {
+        orthographicEditView = orthographic;
+        if (pitch == null) {
+            editView = null;
+            return;
+        }
+        ScenePose orbit = ScenePose.from(new float[]{0, 0, 0, pitch, yaw, 0});
+        editView = orbit.child(ScenePose.from(KeySync.DEFAULT_CAMERA));
     }
 
     ScenePose cameraPose(int time, Layer camera) {

@@ -22,6 +22,7 @@ public final class Shots {
         void astraRefresh();
         float getTotalProjectDuration();
         Timed astraSelectedClip();
+        CameraKeys.Point astraMarker(float time, String track, String id);
         boolean astraBelongs(CameraKeys.Point key, String type, String id);
     }
     public interface Source {
@@ -69,8 +70,8 @@ public final class Shots {
         return CAM.equals(e.getSelectedTrackType()) || NIL.equals(e.getSelectedTrackType());
     }
     public static List<String> tools(List<String> items,CameraKeys.Editor e){
-        if(CAM.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move");
-        if(NIL.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move","Layers");
+        if(CAM.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move","View");
+        if(NIL.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move","Layers","View");
         int pos=items.indexOf("Null Camera");
         if(pos<0)return items;
         List<String> copy=new ArrayList<>(items);
@@ -147,6 +148,9 @@ public final class Shots {
             case "Layers":
                 if(!l.camera && a!=null)members(a,e,r,l);
                 break;
+            case "View":
+                if(a!=null)views(a,e,r);
+                break;
             case "Move":
                 if(!l.active(t))e.setCurrentTimeSecs(l.start/1000f);
                 if(a!=null)new CameraPanel(a,e,i,0).show();
@@ -154,6 +158,46 @@ public final class Shots {
         }
         return true;
     }
+    private static void views(Activity a, State editor, Rig rig) {
+        String[] views = {"Active Camera", "Front", "Back", "Left", "Right", "Top", "Bottom", "Free 3D"};
+        float[] pitch = {0, 0, 0, 0, 0, 90, -90};
+        float[] yaw = {0, 0, 180, -90, 90, 0, 0};
+        dialog(a).setTitle("Editing view").setItems(views,(di, which) -> {
+            if (which == views.length-1) {
+                freeView(a, editor, rig);
+                return;
+            }
+            rig.editView(which == 0 ? null : pitch[which], yaw[which], true);
+            editor.astraRefresh();
+        }).show();
+    }
+
+    private static void freeView(Activity a, State editor, Rig rig) {
+        LinearLayout values = new LinearLayout(a);
+        values.setOrientation(LinearLayout.VERTICAL);
+        values.setPadding(dp(a,18),0,dp(a,18),0);
+        SeekBar pitch = new SeekBar(a);
+        SeekBar yaw = new SeekBar(a);
+        pitch.setMax(180);
+        pitch.setProgress(65);
+        yaw.setMax(360);
+        yaw.setProgress(205);
+        for (SeekBar bar : Arrays.asList(pitch, yaw)) {
+            String name = bar == pitch ? "Pitch" : "Yaw";
+            TextView label = new TextView(a);
+            label.setText(name);
+            label.setTextColor(ink());
+            bar.setContentDescription(name);
+            values.addView(label);
+            values.addView(bar);
+        }
+        dialog(a).setTitle("Free 3D view").setView(values).setNegativeButton("Cancel",null)
+            .setPositiveButton("Apply",(di,which)->{
+                rig.editView((float)pitch.getProgress()-90, yaw.getProgress()-180, false);
+                editor.astraRefresh();
+            }).show();
+    }
+
     static AlertDialog.Builder dialog(Activity a) {
         return new AlertDialog.Builder(a,dark()?android.R.style.Theme_Material_Dialog_Alert:
                                                      android.R.style.Theme_Material_Light_Dialog_Alert);

@@ -76,14 +76,4 @@ final class ScenePose {
         return new ScenePose(world(p.origin), rotate(p.right), rotate(p.down), rotate(p.forward));
     }
 
-    /** Screen-space relative roll for the existing 2D transform adapter. */
-    float rollRelativeTo(ScenePose camera) {
-        double x = right.dot(camera.right);
-        double y = right.dot(camera.down);
-        if (forward.dot(camera.forward) < 0) {
-            x = -x;
-            y = -y;
-        }
-        return (float) Math.toDegrees(Math.atan2(y, x));
-    }
 }

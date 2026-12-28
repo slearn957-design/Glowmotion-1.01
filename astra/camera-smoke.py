@@ -76,23 +76,36 @@ try:
     for axis in ('Timeline','X','Y','Z'):assert has(move,axis)
     null=click(move,'Cancel','null-cancel')
     null=both_directions(null,'null')
-    # Start with a Null key at zero, create another at a nearby frame, and
-    # check that the official navigation and diamond follow both saved times.
+    # Reproduce the closely spaced seek case using saved millisecond times.
     move=click(null,'Move','null-nav-move')
-    for index in range(2):
-        move=click(move,'▶','null-nav-step-'+str(index))
+    rotation=click(move,'Position','null-rotation')
+    for axis in ('Pitch','Yaw','Roll'):
+        assert has(rotation,axis),axis
+    move=click(rotation,'Rotation','null-position')
+
+    def precise_seek(nodes, current, target, name):
+        dialog=click(nodes,current,name+'-dialog')
+        tap(dialog,'^'+re.escape(current.removesuffix('s'))+'$')
+        shell('input','keyevent','123')
+        for _ in range(len(current)-1):
+            shell('input','keyevent','67')
+        shell('input','text',target)
+        tap(inspect(name+'-value'),'^Seek$')
+        return inspect(name)
+
+    move=precise_seek(move,'0.000s','0.171','null-nav-save-time')
     assert has(move,'+ Key')
     move=click(move,'+ Key','null-nav-second-key')
+    move=precise_seek(move,'0.171s','0.160','null-nav-between')
     null=click(move,'Apply','null-nav-commit')
-    diamond(null,True)
-    null=click(null,'Previous Point / Keyframe','null-nav-start')
-    assert has(null,'00:00.00')
-    diamond(null,True)
-    null=click(null,'Next Point / Keyframe','null-nav-later')
-    assert not has(null,'00:00.00')
+    diamond(null,False)
+    tap(null,'^Next Point / Keyframe')
+    null=inspect('null-nav-later')
+    assert has(null,'00:00.17')
     diamond(null,True)
     null=quick(null,True,'null-nav-later-removed')
-    null=click(null,'Previous Point / Keyframe','null-nav-back-to-start')
+    tap(null,'^Previous Point / Keyframe')
+    null=inspect('null-nav-back-to-start')
     assert has(null,'00:00.00')
     diamond(null,True)
 

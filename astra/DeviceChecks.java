@@ -176,5 +176,57 @@ public class DeviceChecks {
         if(((List<?>)call(camera,"getCustomKeyframesList")).size()!=1 || !(boolean)call(camera,"getHasNullLayer"))
             throw new AssertionError("Removing key changed the camera layer");
         System.out.println("Manual camera add, auto-keyed pan and zoom, interpolation and toggle passed");
+
+        Object navigation=Class.forName(ui+"VideoEditorState").getConstructor().newInstance();
+        call(navigation,"setProjectId","selected-3d-navigation");
+        dispatch.invoke(null,navigation,"Camera");
+        call(navigation,"toggleOrUpdateKeyframe","astra.camera",null);
+        dispatch.invoke(null,navigation,"Null");
+        call(navigation,"toggleOrUpdateKeyframe","astra.null",null);
+        call(navigation,"setCurrentTimeSecs",.171f);
+        call(navigation,"toggleOrUpdateKeyframe","astra.null",null);
+        call(navigation,"setCurrentTimeSecs",.160f);
+        if ((boolean)call(navigation,"hasKeyframeAt","astra.null",null,.160f,.02f)) {
+            throw new AssertionError("An adjacent key changed the indicator");
+        }
+        call(navigation,"jumpToNextKeyframe");
+        if (Math.abs((float)call(navigation,"getCurrentTimeSecs")-.171f)>.0005f
+                || !(boolean)call(navigation,"hasKeyframeAt","astra.null",null,.171f,.02f)) {
+            throw new AssertionError("Selected Null skipped the 0.171s key");
+        }
+        call(navigation,"jumpToPreviousKeyframe");
+        if ((float)call(navigation,"getCurrentTimeSecs")!=0f) {
+            throw new AssertionError("Selected Null skipped its first key");
+        }
+        call(navigation,"toggleOrUpdateKeyframe","astra.null",null);
+        if ((boolean)call(navigation,"hasKeyframeAt","astra.null",null,0f,.02f)) {
+            throw new AssertionError("Null key removal did not clear the indicator");
+        }
+        Object navRig=load.invoke(null,"selected-3d-navigation");
+        Field selected=rig.getDeclaredField("selectedIndex");
+        selected.setAccessible(true);
+        selected.setInt(navRig,0);
+        call(navigation,"setSelectedTrackType","astra.camera");
+        if (!(boolean)call(navigation,"hasKeyframeAt","astra.camera",null,0f,.02f)) {
+            throw new AssertionError("Removing a Null key affected Camera");
+        }
+        System.out.println("Signed Android selected Null navigation, first keys and isolated removal passed.");
+
+        String eyeId="camera-turn-at-five";
+        Object eye=load.invoke(null,eyeId);
+        add.invoke(eye,true,0,3000);
+        Map[] eyeTracks=(Map[])field.get(eye);
+        eyeTracks[0].put(0,key.newInstance(new float[]{0,0,5,0,0},false));
+        eyeTracks[0].put(1000,key.newInstance(new float[]{0,0,5,0,180},false));
+        eyeTracks[0].put(2000,key.newInstance(new float[]{0,0,5,0,360},false));
+        ((Map)plane.invoke(eye,"far")).put(0,key.newInstance(new float[]{0,0,10},false));
+        ((Map)plane.invoke(eye,"near")).put(0,key.newInstance(new float[]{0,0,1},false));
+        close((float)projection.invoke(null,eyeId,0f,"far",2,1f,true),1);
+        close((float)projection.invoke(null,eyeId,0f,"near",0,0f,true),1000000);
+        close((float)projection.invoke(null,eyeId,1f,"near",2,1f,true),1.25f);
+        close((float)projection.invoke(null,eyeId,1f,"far",0,0f,true),1000000);
+        close((float)projection.invoke(null,eyeId,2f,"far",2,1f,true),1);
+        System.out.println("Signed Android camera Z=5 turns past Z=1 and Z=10 at 0°, 180° and 360°.");
+
     }
 }

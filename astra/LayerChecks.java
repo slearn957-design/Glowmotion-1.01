@@ -93,6 +93,43 @@ public class LayerChecks {
         ok(orbit.deleteLayer(1) && !pivot.members.contains(split.cameraMember()));
         ok(new Rig.Key(new float[]{0,0,0,2,3},false).p[5]==0);
 
+        scene.editView(0f,180,true);
+        near(Rig.projectEdit("uturn",0,"front",2,1,true),1);
+        near(Rig.projectEdit("uturn",0,"rear",0,0,true),0);
+        near(Rig.project("uturn",0,"rear",0,0,true),1000000);
+        scene.editView(null,0,false);
+        near(Rig.projectEdit("uturn",0,"rear",0,0,true),1000000);
+
+        ScenePose straight=ScenePose.from(new float[]{0,0,-5,0,0,0});
+        PlaneProjection face=new PlaneProjection(
+            ScenePose.from(new float[]{0,0,0,0,45,0}),straight);
+        float[] m=face.matrix(ScenePose.FOCAL_LENGTH,1,1);
+        near((m[0]*200 + m[2])/(m[6]*200+m[8]),164.71567f);
+        near((-m[0]*200 + m[2])/(-m[6]*200+m[8]),-123.89934f);
+        float leftHeight=m[4]*100/(-m[6]*200+m[8]);
+        float rightHeight=m[4]*100/(m[6]*200+m[8]);
+        ok(rightHeight>leftHeight);
+        ok(face.visibleSource(200,100).size()==4);
+        PlaneProjection edge=new PlaneProjection(
+            ScenePose.from(new float[]{0,0,0,0,90,0}),straight);
+        ok(edge.edgeOn && edge.visibleSource(200,100).isEmpty());
+        PlaneProjection behind=new PlaneProjection(
+            ScenePose.from(new float[]{0,0,0,0,180,0}),straight);
+        ok(behind.back && !behind.edgeOn);
+        near(behind.roll(),0);
+        ok(behind.right.x>.99 && behind.down.y>.99);
+        PlaneProjection crossing=new PlaneProjection(
+            ScenePose.from(new float[]{0,0,-4.5f,0,45,0}),straight);
+        List<double[]> visible=crossing.visibleSource(300,100);
+        ok(visible.size()==4);
+        for(double[] q:visible) {
+            double depth=crossing.center.z+crossing.right.z*q[0]+crossing.down.z*q[1];
+            ok(depth>=ScenePose.NEAR-1e-8);
+        }
+        PlaneProjection hidden=new PlaneProjection(
+            ScenePose.from(new float[]{0,0,-6,0,0,0}),straight);
+        ok(hidden.visibleSource(200,100).isEmpty());
+
         // DetailPass high-res decode & zero-halo edge invariants
         ok(DetailPass.decodeCeiling(1600) >= 1920);
         ok(DetailPass.decodeCeiling(2160) >= 3840);
