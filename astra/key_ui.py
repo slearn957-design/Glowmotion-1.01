@@ -13,9 +13,14 @@ def diamond(nodes, minus):
     step=round((x2-x1)*.046)
     data=adb("exec-out","screencap")
     w,h,fmt,_=struct.unpack_from('<4I',data)
-    assert len(data)==16+4*w*h and fmt in (1,2,5)
+    # Android's raw screencap may include row padding on the Android 15
+    # emulator. Derive the actual stride instead of assuming tightly packed
+    # rows; this only changes the test probe, not the rendered canvas.
+    payload=len(data)-16
+    assert payload >= 4*w*h and payload % (4*h) == 0 and fmt in (1,2,5)
+    stride=payload//(4*h)
     def white(dx,dy):
-        i=16+4*((y+dy)*w+x+dx)
+        i=16+4*((y+dy)*stride+x+dx)
         return min(data[i:i+3])>235
     cross=all(white(k,0) for k in (-step,0,step))
     vertical=all(white(0,k) for k in (-step,step))
