@@ -70,6 +70,10 @@ try:
         shell('input','tap','215','460')
         none=inspect('rewind-clear')
     assert has(none,'00:00.00')
+    # Deleting the second Camera leaves the strip list with no active row.
+    # Re-select the surviving Camera before asking for Move; this mirrors the
+    # user flow and prevents a stale selection assumption in the probe.
+    none=click(none,'Camera track','camera-reselected-after-delete')
     null=click(none,'Null','null-track')
     assert has(null,'Null track') and has(null,'Layers') and has(null,'Camera track')
     move=click(null,'Move','null-move')
