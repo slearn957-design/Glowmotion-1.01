@@ -55,7 +55,14 @@ def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     print(adb("push",source,path))
     shell("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+path)
     time.sleep(2)
-    tap(editor,'^Add Media$|^Add Video
+    tap(editor,"^Add Media$|^Add Video$")
+    sheet=inspect("sheet")
+    media_label="^Photo / Image$" if photo else "^Primary Video$"
+    if not any(re.search(media_label,n.get("text","")) or re.search(media_label,n.get("content-desc","")) for n in sheet):
+        tap(sheet,"^Add Media$|^Add Video$")
+        sheet=inspect("sheet-retry")
+    tap(sheet,media_label)
+    for attempt in range(5):
         picker=inspect("picker" if attempt==0 else "picker-retry-"+str(attempt))
         if any(title in str(n.attrib) or "documentsui" in n.get("package","") for n in picker):
             break
@@ -66,7 +73,7 @@ def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     tap(picker,"^"+re.escape(title))
     time.sleep(9)
     loaded=inspect("loaded")
-    assert any(n.get('package')==pkg for n in loaded)
+    assert any(n.get("package")==pkg for n in loaded)
     assert not any(n.get("text")=="Add a video to start editing" for n in loaded)
     return loaded
 
