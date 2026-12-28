@@ -38,7 +38,9 @@ def depth_slider(nodes):
     slider = next(n for n in nodes if n.get('content-desc') == 'Z Position')
     x, _, right, _ = map(int, re.findall(r'\d+', slider.get('bounds')))
     width = int(re.findall(r'\d+', shell('wm', 'size'))[-2])
-    assert right - x > width * .45, f"Z slider too narrow: {right - x} on {width}"
+    # The compact B45 row is allowed to land exactly on the 45% touch-target
+    # boundary; reject only a genuinely narrower control.
+    assert right - x >= width * .45, f"Z slider too narrow: {right - x} on {width}"
     return [slider]
 
 
