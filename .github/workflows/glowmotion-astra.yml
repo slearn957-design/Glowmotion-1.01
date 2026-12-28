@@ -72,7 +72,7 @@ jobs:
           path: smoke/
           if-no-files-found: ignore
   publish:
-    if: success() && startsWith(github.event.head_commit.message, 'Publish tested Astra build 44')
+    if: success() && startsWith(github.event.head_commit.message, 'Publish tested Astra build 45')
     needs: [package, smoke]
     runs-on: ubuntu-latest
     permissions:
@@ -81,13 +81,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Glowmotion-Astra
-      - name: Publish a separate build without replacing the original release
+      - name: Publish a separate B45 prerelease without replacing previous releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          cp 'Glowmotion Astra 1.4.apk' Glowmotion.Astra.1.4.b44.apk
-          gh release create astra-1.4-b44 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Glowmotion Astra 1.4 · Build 44' --latest=false --prerelease \
-            --notes 'ARM64, Android 15 emulator tested. Move and the canvas keyframe button share Camera and Null keys, with matching add/remove indicators and undo/redo. Includes overlay depth key handling. Installation warning - this development build has the same package as B43 but a new signing certificate. It cannot update B43 in place. Keep B43 and your local projects installed. Use a separate test device for B44.' \
-            Glowmotion.Astra.1.4.b44.apk
+          cp 'Glowmotion Astra 1.4.apk' Glowmotion.Astra.1.4.b45.apk
+          gh release create astra-1.4-b45 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Glowmotion Astra 1.4 · Build 45' --latest=false --prerelease \
+            --notes 'ARM64, Android 15 emulator test suite. B45 fixes exact selected-layer Camera/Null and normal-layer key navigation, including the 160–171 ms Null regression; Move and official canvas controls now use one time/key identity and immediately show minus on the saved key and plus elsewhere. Timeline diamonds use the saved millisecond time, stay centered on the white playhead through scrolling, trim and zoom, and include clip-start keys. Camera/Null edit preview is separated from export projection. Includes perspective plane projection with edge-on/back-face handling, independent 3D view state, depth ordering and the B44 blur/rendering fixes. This development build uses the Astra package/signing line; verify upgrade compatibility against the installed B44 certificate before replacing an existing installation.' \
+            Glowmotion.Astra.1.4.b45.apk
