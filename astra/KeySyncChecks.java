@@ -16,13 +16,35 @@ public final class KeySyncChecks {
     }
     static String project="sync-test", kind=Shots.CAM, clip;
     static int ms=1250;
+    static float exactSeek;
+    static List<CameraKeys.Point> media = new ArrayList<>();
     static List<Item> undo=new ArrayList<>();
     static int refresh;
+    static final class Point implements CameraKeys.Point {
+        final float time;
+        final String id;
+        Point(float time, String id) { this.time=time; this.id=id; }
+        public float getTimeSecs() { return time; }
+        public String getTarget() { return "overlay"; }
+        public float getPosX() { return 0; }
+        public float getPosY() { return 0; }
+        public float getScale() { return 1; }
+        public float getRotation() { return 0; }
+    }
     static Shots.State editor() {
         return (Shots.State) Proxy.newProxyInstance(Shots.State.class.getClassLoader(),
             new Class<?>[]{Shots.State.class},(o,m,a)->{
                 switch(m.getName()) {
                     case "getCurrentTimeSecs": return ms/1000f;
+                    case "setCurrentTimeSecs": exactSeek=(float)a[0];ms=Rig.ms(exactSeek);return null;
+                    case "setPlaying":
+                    case "notify": return null;
+                    case "getCustomKeyframesList": return media;
+                    case "astraSelectedClip": return new Shots.Timed() {
+                        public float getStartSecs() { return .1f; }
+                        public float getDurationSecs() { return .5f; }
+                    };
+                    case "astraBelongs": return ((Point)a[0]).id.equals(a[2]);
                     case "getSelectedTrackType": return kind;
                     case "getSelectedClipId": return clip;
                     case "getProjectId": return project;
@@ -97,6 +119,43 @@ public final class KeySyncChecks {
         e.saveHistorySnapshot("XY");
         check(KeySync.removeDepth(e,clip,true));
         check(!KeySync.restore(e,last(),new Item()) && one.size()==1);
-        System.out.println("B44 key sync checks passed: "+count);
+        project="navigation";
+        kind=Shots.NIL;
+        clip=null;
+        r=Rig.load(project);
+        Rig.Layer other=r.addLayer(false,0);
+        Rig.Layer target=r.addLayer(false,0);
+        other.track.put(165,new Rig.Key(new float[3],false));
+        for(int t:new int[]{0,171,180,200,500})target.track.put(t,new Rig.Key(new float[3],false));
+        target.end=500;
+        ms=160;
+        check(KeySync.jump(e,true) && ms==171);
+        check(KeySync.jump(e,true) && ms==180);
+        check(KeySync.jump(e,false) && ms==171);
+        check(KeySync.jump(e,false) && ms==0);
+        check(KeySync.jump(e,false) && ms==0);
+        ms=200;
+        check(KeySync.jump(e,true) && ms==200);
+        check(r.trim(target,171,500,700));
+        check(KeySync.jump(e,false) && ms==180);
+        check(KeySync.jump(e,false) && ms==171);
+        check(KeySync.jump(e,false) && ms==171);
+        float zoomed=110f*1.82f*2.75f;
+        float scrolled=Math.round(.171f*zoomed)/zoomed;
+        check(KeySync.scrub(e,scrolled,zoomed)==.171f);
+        check(KeySync.scrub(e,scrolled+2/zoomed,zoomed)==scrolled+2/zoomed);
+        kind="overlay";
+        clip="selected";
+        media=Arrays.asList(new Point(.09f,clip), new Point(.1f,clip), new Point(.1742f,clip),
+                            new Point(.18f,"other"), new Point(.60f,clip));
+        r.plane(clip).put(177,new Rig.Key(new float[3],false));
+        ms=0;
+        check(KeySync.jump(e,true) && ms==100);
+        check(KeySync.jump(e,true) && exactSeek==.1742f);
+        check(KeySync.jump(e,true) && ms==177);
+        check(KeySync.jump(e,true) && ms==177);
+        check(KeySync.jump(e,false) && exactSeek==.1742f);
+        check(!KeySync.sameTime(.1742f,.177f));
+        System.out.println("Selected layer key sync and navigation checks passed: "+count);
     }
 }

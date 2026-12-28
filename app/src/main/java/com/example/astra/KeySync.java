@@ -5,6 +5,7 @@ import java.util.*;
 /** Project-time key operations shared by Move and the canvas diamond. */
 public final class KeySync {
     private KeySync() {}
+    static final float[] DEFAULT_CAMERA = {0, 0, -5, 0, 0, 0};
 
     static Rig.Layer selected(Rig r, String type) {
         int i=r.selectedIndex;
@@ -18,7 +19,7 @@ public final class KeySync {
     }
 
     static float[] pose(Rig.Layer l,int ms) {
-        return l.camera && l.track.isEmpty() ? new float[]{0,0,-5,0,0} : l.track.pose(ms);
+        return l.camera && l.track.isEmpty() ? DEFAULT_CAMERA.clone() : l.track.pose(ms);
     }
 
     static void toggle(Rig.Layer l,int ms) {
@@ -33,6 +34,80 @@ public final class KeySync {
         if (!target.equals(e.getSelectedTrackType())) return 0;
         Rig r=Rig.load(e.getProjectId());
         synchronized(r) {return has(selected(r,target),Rig.ms(seconds)) ? 1 : 0;}
+    }
+
+    public static boolean sameTime(float a, float b) {
+        return Rig.ms(a) == Rig.ms(b);
+    }
+
+    private static NavigableMap<Integer, Float> selectedTimes(Shots.State editor) {
+        NavigableMap<Integer, Float> times = new TreeMap<>();
+        String kind = editor.getSelectedTrackType();
+        Rig rig = Rig.load(editor.getProjectId());
+        if (Shots.selected(editor)) {
+            synchronized (rig) {
+                Rig.Layer layer = selected(rig, kind);
+                if (layer != null) {
+                    for (int ms : layer.track.subMap(layer.start, true, layer.end, false).keySet()) {
+                        times.put(ms, ms / 1000f);
+                    }
+                }
+            }
+            return times;
+        }
+        String id = editor.getSelectedClipId();
+        if (id == null) return times;
+        Shots.Timed clip = editor.astraSelectedClip();
+        if (clip == null) return times;
+        int start = Rig.ms(clip.getStartSecs());
+        int end = Rig.ms(clip.getStartSecs() + clip.getDurationSecs());
+        synchronized (rig) {
+            Rig.Track track = rig.planes.get(id);
+            if (track != null && start < end) {
+                for (int ms : track.subMap(start, true, end, false).keySet()) {
+                    times.put(ms, ms / 1000f);
+                }
+            }
+        }
+        for (CameraKeys.Point key : editor.getCustomKeyframesList()) {
+            float seconds = key.getTimeSecs();
+            int ms = Rig.ms(seconds);
+            if (ms >= start && ms < end && editor.astraBelongs(key, kind == null ? "main" : kind, id)) {
+                times.put(ms, seconds);
+            }
+        }
+        return times;
+    }
+
+    public static boolean jump(Shots.State editor, boolean next) {
+        if (!Shots.selected(editor) && editor.getSelectedClipId() == null) return false;
+        NavigableMap<Integer, Float> times = selectedTimes(editor);
+        int current = Rig.ms(editor.getCurrentTimeSecs());
+        Map.Entry<Integer, Float> key = next ? times.higherEntry(current) : times.lowerEntry(current);
+        if (key == null) {
+            editor.notify(next ? "No next keyframe" : "No previous keyframe");
+        } else {
+            editor.setPlaying(false);
+            editor.setCurrentTimeSecs(key.getValue());
+        }
+        return true;
+    }
+
+    // Scroll positions are integral pixels. Preserve a key's saved time when
+    // its rounded ruler position is the pixel the user scrubbed to.
+    public static float scrub(Shots.State editor, float seconds, float pixelsPerSecond) {
+        int pixel = Math.round(seconds * pixelsPerSecond);
+        float nearest = seconds;
+        float distance = Float.POSITIVE_INFINITY;
+        for (float saved : selectedTimes(editor).values()) {
+            if (Math.round(saved * pixelsPerSecond) != pixel) continue;
+            float difference = Math.abs(saved - seconds);
+            if (difference < distance) {
+                distance = difference;
+                nearest = saved;
+            }
+        }
+        return nearest;
     }
 
     private static boolean visual(Shots.State e,String id) {

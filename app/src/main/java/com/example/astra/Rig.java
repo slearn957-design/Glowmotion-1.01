@@ -15,7 +15,7 @@ public final class Rig {
         final float[] p;
         final boolean jump;
         Key(float[] position, boolean cut) {
-            p = Arrays.copyOf(position, 5);
+            p = Arrays.copyOf(position, 6);
             jump = cut;
         }
     }
@@ -31,7 +31,7 @@ public final class Rig {
         }
 
         float[] pose(int ms) {
-            return new float[]{at(ms, 0), at(ms, 1), at(ms, 2), at(ms, 3), at(ms, 4)};
+            return new float[]{at(ms, 0), at(ms, 1), at(ms, 2), at(ms, 3), at(ms, 4), at(ms, 5)};
         }
     }
 
@@ -39,6 +39,7 @@ public final class Rig {
 
     // Half-open trim ranges retain original key times so extending a trimmed clip restores animation.
     static final int END = Integer.MAX_VALUE;
+    private static final String CAMERA_MEMBER = "astra.camera:";
     static final int MIN_DURATION_MS = 100;
 
     static final class Layer {
@@ -56,6 +57,10 @@ public final class Rig {
 
         String label() {
             return (camera ? "Camera" : "Null") + (number == 1 ? "" : " " + number);
+        }
+
+        String cameraMember() {
+            return CAMERA_MEMBER + number;
         }
 
         String shortLabel() {
@@ -186,6 +191,7 @@ public final class Rig {
 
         int insertAt = index + 1;
         layers.add(insertAt, right);
+        if (left.camera) copyCameraParents(left, right);
         selectedIndex = insertAt;
         configured = true;
         return insertAt;
@@ -206,8 +212,18 @@ public final class Rig {
         for(Map.Entry<Integer,Key> e:src.track.entrySet())
             dup.track.put(e.getKey()+len,new Key(e.getValue().p,e.getValue().jump));
         layers.add(index+1,dup);
+        if (src.camera) copyCameraParents(src, dup);
         configured=true;
         return selectedIndex=index+1;
+    }
+
+    private void copyCameraParents(Layer source, Layer target) {
+        for (Layer parent : layers) {
+            if (!parent.camera && parent.start < target.end && target.start < parent.end
+                    && parent.members.contains(source.cameraMember())) {
+                parent.members.add(target.cameraMember());
+            }
+        }
     }
 
     public static float duration(CameraKeys.Editor editor,float base) {
@@ -221,7 +237,10 @@ public final class Rig {
 
     synchronized boolean deleteLayer(int index) {
         if (index < 0 || index >= layers.size()) return false;
-        layers.remove(index);
+        Layer removed = layers.remove(index);
+        if (removed.camera) {
+            for (Layer layer : layers) layer.members.remove(removed.cameraMember());
+        }
         selectedIndex = Math.max(0, Math.min(layers.size() - 1, index));
         configured = true;
         return true;
@@ -331,8 +350,8 @@ public final class Rig {
     }
 
     static void readKey(JSONArray v, Track track, int offset) throws JSONException {
-        float[] p = new float[5];
-        for (int j = 0; j < 5; j++) p[j] = (float) v.optDouble(j + offset + 2, 0);
+        float[] p = new float[6];
+        for (int j = 0; j < p.length; j++) p[j] = (float) v.optDouble(j + offset + 2, 0);
         track.put(v.getInt(offset), new Key(p, v.getBoolean(offset + 1)));
     }
 
@@ -398,26 +417,25 @@ public final class Rig {
             }
             if (plane == null) plane = r.tracks[2];
             Layer shot = r.cameraAt(t);
-            Track cam = shot == null ? r.identity : shot.track;
             // Manual pan, zoom and roll belong to the first camera.
             if (!r.layers.isEmpty() && (shot == null || shot.number != 1)) base = axis == 2 ? 1 : 0;
             if (shot != null && axis == 2) base *= shot.crop * .01f;
-            Track parent=r.parentAt(t,type);
-            if(axis==3)return base+plane.at(t,3);
-            // X/Y in canvas pixels, Z in scene units. A neutral camera is at
-            // Z=-5, looking towards Z=0. Project both faces as upright planes.
-            double x=plane.at(t,0)+parent.at(t,0)-cam.at(t,0);
-            double y=plane.at(t,1)+parent.at(t,1)-cam.at(t,1);
-            double eye=cam.isEmpty()?-5:cam.at(t,2);
-            double z=200.0*(plane.at(t,2)+parent.at(t,2)-eye);
-            double horizontal=Math.toRadians(cam.at(t,4));
-            double vertical=Math.toRadians(cam.at(t,3));
-            double forward=z*Math.cos(horizontal)+x*Math.sin(horizontal);
-            double depth=forward*Math.cos(vertical)+y*Math.sin(vertical);
-            if(depth<=0.001)return axis==0 ? 1000000f : axis==2 ? .1f : 0;
-            if(axis==2)return (float)Math.min(10,Math.max(.1,base*1000/depth));
-            return base+(float)(axis==0?x*Math.cos(horizontal)-z*Math.sin(horizontal):
-                      y*Math.cos(vertical)-forward*Math.sin(vertical));
+            ScenePose camera = r.cameraPose(t, shot);
+            ScenePose object = ScenePose.from(plane.pose(t));
+            Track parent = r.parentAt(t, type);
+            if (!parent.isEmpty()) object = ScenePose.from(parent.pose(t)).child(object);
+            if (axis == 3) return base + object.rollRelativeTo(camera);
+            ScenePose.Point center = camera.local(object.origin);
+            if (center.z < ScenePose.NEAR) return axis == 0 ? 1000000f : axis == 2 ? .1f : 0;
+            if (axis == 2) return (float) Math.min(10, Math.max(.1, base * ScenePose.FOCAL_LENGTH / center.z));
+            return base + (float) (axis == 0 ? center.x : center.y);
         }
+    }
+
+    ScenePose cameraPose(int time, Layer camera) {
+        ScenePose p = ScenePose.from(camera == null ? KeySync.DEFAULT_CAMERA : KeySync.pose(camera, time));
+        if (camera == null) return p;
+        Track parent = parentAt(time, camera.cameraMember());
+        return parent.isEmpty() ? p : ScenePose.from(parent.pose(time)).child(p);
     }
 }

@@ -22,10 +22,10 @@ public final class CameraPanel {
     final int duration,original;
     final LinearLayout root;
     final SeekBar seek;
-    final SeekBar[] axes=new SeekBar[5];
-    final TextView[] labels=new TextView[5];
-    final String[] names={"X","Y","Z","Vertical","Horizontal"};
-    final int[] span={3000,3000,3000,360,360};
+    final SeekBar[] axes=new SeekBar[6];
+    final TextView[] labels=new TextView[6];
+    final String[] names={"X","Y","Z","Pitch","Yaw","Roll"};
+    final int[] span={3000,3000,3000,360,360,360};
     final TextView key,clock;
     int time;
     boolean applied;
@@ -55,7 +55,14 @@ public final class CameraPanel {
         ScrollView sc=new ScrollView(a);
         LinearLayout values=column();sc.addView(values);
         root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
-        for(int i=0;i<(layer.camera?5:3);i++){
+        for(int i=0;i<axes.length;i++){
+            if (i == 0 || i == 3) {
+                TextView group = new TextView(a);
+                group.setText(i == 0 ? "Position" : "Rotation");
+                group.setTextColor(Shots.ink());
+                group.setTypeface(Typeface.DEFAULT_BOLD);
+                values.addView(group, -1, dp(a, 24));
+            }
             int axis=i;
             LinearLayout row=row(values);
             TextView label=labels[i]=text(row,names[i],()->number(axis));
@@ -100,7 +107,9 @@ public final class CameraPanel {
     void write(int axis,float n){
         if(!layer.active(time))return;
         synchronized(rig){
-            float[] p=pose();p[axis]=n;layer.track.put(time,new Rig.Key(p,false));
+            float[] p=pose();p[axis]=n;
+            Rig.Key previous = layer.track.get(time);
+            layer.track.put(time,new Rig.Key(p,previous != null && previous.jump));
         }
         refresh();get(e,"astraRefresh");
     }

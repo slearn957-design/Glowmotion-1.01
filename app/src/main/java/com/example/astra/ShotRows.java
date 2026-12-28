@@ -96,7 +96,7 @@ public final class ShotRows implements Function1<Context, View> {
         }
 
         float x(int ms) {
-            return model.pxPerSec * (ms / 1000f);
+            return Math.round(model.pxPerSec * (ms / 1000f));
         }
 
         int msAt(float px) {
@@ -148,8 +148,11 @@ public final class ShotRows implements Function1<Context, View> {
                 float left=b-a>labelWidth+hw*2?a+hw+4*d:
                     b+labelWidth<getWidth()?b+4*d:Math.max(0,a-labelWidth);
                 canvas.drawText(title,left,y+3*d,p);
+                int current = Rig.ms(model.editor.getCurrentTimeSecs());
                 for (int t : layer.track.keySet()) {
-                    if (layer.active(t)) diamond(canvas, x(t), h - 5.5f * d);
+                    if (!layer.active(t)) continue;
+                    p.setColor(isSel && t == current ? Shots.ink() : tint);
+                    diamond(canvas, x(t), h - 5.5f * d);
                 }
             }
         }

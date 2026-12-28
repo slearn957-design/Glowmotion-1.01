@@ -21,6 +21,8 @@ public final class Shots {
         void setHasNullLayer(boolean enabled);
         void astraRefresh();
         float getTotalProjectDuration();
+        Timed astraSelectedClip();
+        boolean astraBelongs(CameraKeys.Point key, String type, String id);
     }
     public interface Source {
         String getTrackType();
@@ -195,13 +197,12 @@ public final class Shots {
             int i=0;
             for(Object clip:(List<?>)get(e,"get"+kind+"Clips")){
                 String id=(String)get(clip,"getId");
-                Rig.Layer owner=r.owner(l,id);
-                CheckBox b=new CheckBox(a);b.setTextColor(ink());
-                b.setText(kind+" "+(++i)+" · "+get(clip,"getName")+(owner==null?"":"   ("+owner.label()+")"));
-                b.setChecked(draft.contains(id)); b.setEnabled(owner==null);
-                if(owner!=null)b.setAlpha(.48f);
-                b.setOnCheckedChangeListener((v,on)->{if(on)draft.add(id);else draft.remove(id);});
-                rows.addView(b);
+                memberOption(a, rows, r, l, draft, id, kind+" "+(++i)+" · "+get(clip,"getName"));
+            }
+        }
+        for (Rig.Layer shot : r.layers) {
+            if (shot.camera && l.start < shot.end && shot.start < l.end) {
+                memberOption(a, rows, r, l, draft, shot.cameraMember(), shot.label());
             }
         }
         if(rows.getChildCount()==0) {warn("Add a video, photo or text first");return;}
@@ -210,5 +211,18 @@ public final class Shots {
                 synchronized(r){ l.members.clear();for(String id:draft)r.assign(l,id,true); }
                 select(e,r,r.layers.indexOf(l));
             }).show();
+    }
+
+    private static void memberOption(Activity a, LinearLayout rows, Rig r, Rig.Layer l,
+                                     Set<String> draft, String id, String label) {
+        Rig.Layer owner=r.owner(l,id);
+        CheckBox b=new CheckBox(a);
+        b.setTextColor(ink());
+        b.setText(label+(owner==null?"":"   ("+owner.label()+")"));
+        b.setChecked(draft.contains(id));
+        b.setEnabled(owner==null);
+        if(owner!=null)b.setAlpha(.48f);
+        b.setOnCheckedChangeListener((v,on)->{if(on)draft.add(id);else draft.remove(id);});
+        rows.addView(b);
     }
 }

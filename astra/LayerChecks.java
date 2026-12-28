@@ -65,6 +65,34 @@ public class LayerChecks {
         near(Rig.project("uturn",2,"front",0,0,true),0);
         ok(!Shots.active(.999f,1,1));ok(Shots.active(1,1,1));ok(!Shots.active(2,1,1));
 
+        Rig orbit=Rig.load("orbit");
+        Rig.Layer orbitCamera=orbit.addLayer(true,0), pivot=orbit.addLayer(false,0);
+        Rig.Layer competitor=orbit.addLayer(false,0);
+        ok(orbit.assign(pivot,orbitCamera.cameraMember(),true));
+        ok(!orbit.assign(competitor,orbitCamera.cameraMember(),true));
+        ok(orbit.assign(pivot,"left",true));
+        ok(orbit.assign(pivot,"right",true));
+        orbit.plane("left").put(0,new Rig.Key(new float[]{-10,0,0},false));
+        orbit.plane("right").put(0,new Rig.Key(new float[]{10,0,0},false));
+        pivot.track.put(0,new Rig.Key(new float[]{0,0,0,0,0},false));
+        pivot.track.put(1000,new Rig.Key(new float[]{0,0,0,0,180},false));
+        pivot.track.put(2000,new Rig.Key(new float[]{0,0,0,0,360},false));
+        ScenePose half=orbit.cameraPose(1000,orbitCamera);
+        near((float)half.origin.z,1000);near((float)half.forward.z,-1);
+        ScenePose quarter=orbit.cameraPose(500,orbitCamera);
+        near((float)quarter.origin.x,-1000);near((float)quarter.forward.x,1);
+        near((float)orbit.cameraPose(2000,orbitCamera).origin.z,-1000);
+        ScenePose group=ScenePose.from(pivot.track.pose(500));
+        ScenePose left=group.child(ScenePose.from(orbit.plane("left").pose(500)));
+        ScenePose right=group.child(ScenePose.from(orbit.plane("right").pose(500)));
+        near((float)left.origin.minus(right.origin).z,20);
+        near((float)left.forward.x,1);near((float)right.forward.x,1);
+        ok(orbit.splitLayer(0,1500,3000)==1);
+        Rig.Layer split=orbit.layers.get(1);
+        ok(pivot.members.contains(split.cameraMember()));
+        ok(orbit.deleteLayer(1) && !pivot.members.contains(split.cameraMember()));
+        ok(new Rig.Key(new float[]{0,0,0,2,3},false).p[5]==0);
+
         // DetailPass high-res decode & zero-halo edge invariants
         ok(DetailPass.decodeCeiling(1600) >= 1920);
         ok(DetailPass.decodeCeiling(2160) >= 3840);

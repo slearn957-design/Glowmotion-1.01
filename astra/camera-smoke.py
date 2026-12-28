@@ -47,7 +47,7 @@ try:
     move=click(cam,'Move','camera-move')
     for label in ('+ Key','Timeline','X','Y','Z','Cancel','Apply'):
         assert has(move,label),label
-    assert not has(move,'Crop') and not has(move,'Roll')
+    assert has(move,'Position') and not has(move,'Crop')
     cam=both_directions(click(move,'Cancel','first-close'),'camera')
     trim=click(cam,'Trim','camera-trim')
     assert has(trim,'Split')
@@ -76,6 +76,26 @@ try:
     for axis in ('Timeline','X','Y','Z'):assert has(move,axis)
     null=click(move,'Cancel','null-cancel')
     null=both_directions(null,'null')
+    # Start with a Null key at zero, create another at a nearby frame, and
+    # check that the official navigation and diamond follow both saved times.
+    move=click(null,'Move','null-nav-move')
+    for index in range(2):
+        move=click(move,'▶','null-nav-step-'+str(index))
+    assert has(move,'+ Key')
+    move=click(move,'+ Key','null-nav-second-key')
+    null=click(move,'Apply','null-nav-commit')
+    diamond(null,True)
+    null=click(null,'Previous Point / Keyframe','null-nav-start')
+    assert has(null,'00:00.00')
+    diamond(null,True)
+    null=click(null,'Next Point / Keyframe','null-nav-later')
+    assert not has(null,'00:00.00')
+    diamond(null,True)
+    null=quick(null,True,'null-nav-later-removed')
+    null=click(null,'Previous Point / Keyframe','null-nav-back-to-start')
+    assert has(null,'00:00.00')
+    diamond(null,True)
+
     # Both strips now have a key at 0. Remove only Null and verify Camera.
     null=quick(null,True,'null-only-removed')
     cam=click(null,'Camera track','camera-reselected')
