@@ -22,6 +22,11 @@ def inspect(name):
     if any((node.get('text') or '').lower() == 'got it' and node.get('package') in ('android','com.android.systemui') for node in nodes):
         tap(nodes, "^Got it$")
         return inspect(name+"-app")
+    # Pixel launcher watchdog can reappear between two taps while Astra stays
+    # alive. Dismiss only its non-destructive Wait action and re-read the tree.
+    if any((node.get('text') or '').strip() == 'Wait' for node in nodes) and not any(node.get('package') == pkg for node in nodes):
+        tap(nodes, "^Wait$")
+        return inspect(name+"-waited")
     assert shell("pidof",pkg), "Glowmotion stopped"
     return nodes
 
