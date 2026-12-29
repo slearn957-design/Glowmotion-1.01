@@ -36,7 +36,18 @@ def spans(i):
     return ma-mi, height(mi+8),height(ma-8)
 front=spans(6);lean=spans(51);back=spans(81)
 print("Projected width and left/right edges",front,lean,back,flush=True)
-assert .42*front[0]<lean[0]<.62*front[0] and lean[1]>lean[2]+8,lean
+# The right basis of a positive yaw is (cos(yaw), 0, -sin(yaw)).
+# Camera distance falls as local X increases. The right edge must be taller.
+import math
+c=math.cos(math.radians(60));s=math.sin(math.radians(60))
+assert .42*front[0]<lean[0]<.62*front[0] and lean[2]>lean[1]+8,lean
+# At projected horizontal coordinate u the height ratio is 1+u*tan(yaw)/f.
+# Compare both sampled edges with that model in preview pixels.
+half=(front[0]+2)*.5
+for sign,measured in ((-1,lean[1]),(1,lean[2])):
+    u=sign*half*c/(1-sign*half*s/1000)-sign*8
+    expected=2*half*(1+u*s/(1000*c))-2
+    assert abs(measured-expected)<5,(measured,expected)
 assert abs(front[0]-back[0])<4
 for i in (6,81):
     assert rgb(i,110,250)[1]>160 and rgb(i,250,250)[2]>160

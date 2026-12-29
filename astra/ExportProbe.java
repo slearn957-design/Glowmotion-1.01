@@ -92,13 +92,36 @@ public class ExportProbe {
     static Bitmap card(int w,int h,int argb){
         Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);b.eraseColor(argb);return b;
     }
-    // Drive the real Compose draw modifier with a software canvas. Check
-    // both viewport scales against the app compositor, before H.264 loss.
+    // Measure the same view that draws the Camera and Null rows.
+    static void checkRuler(Object editor)throws Exception{
+        Class<?> ui=editor.getClass();
+        Class<?> row=Class.forName("com.example.astra.ShotRows");
+        Class<?> strip=Class.forName("com.example.astra.ShotRows$Strip");
+        Constructor<?> init=strip.getDeclaredConstructor(Context.class);init.setAccessible(true);
+        Object view=init.newInstance(ctx);
+        Method bind=strip.getDeclaredMethod("bind",row,int.class);bind.setAccessible(true);
+        Method x=strip.getDeclaredMethod("x",int.class);x.setAccessible(true);
+        for(float zoom:new float[]{.5f,1,1.82f,3,5}){
+            ui.getMethod("setTimelineZoomScale",float.class).invoke(editor,zoom);
+            float zoomValue=(float)ui.getMethod("getTimelineZoomScale").invoke(editor);
+            if(Math.abs(zoomValue-zoom)>.01f)throw new AssertionError("Zoom changed "+zoomValue);
+            float pxPerSec=105f*2.75f*zoomValue;
+            Object model=row.getConstructors()[0].newInstance(editor,null,pxPerSec,38f);
+            bind.invoke(view,model,0);
+            for(int ms:new int[]{0,1,16,160,171,503,1517,2033,3499}){
+                float px=(float)x.invoke(view,ms);
+                float expected=ms*pxPerSec/1000f;
+                if(Math.abs(px-expected)>.501f)throw new AssertionError("Ruler drift "+ms+" "+px+" "+expected);
+            }
+        }
+        System.out.println("Android ShotRows coordinates: 45 measurements including 0, 160, 171 ms and zoom 182% passed.");
+    }
     static void previewChecks()throws Exception{
         Class<?> ui=Class.forName("com.example.ui.screens.VideoEditorState");
         Object editor=ui.getConstructor().newInstance();
         ui.getMethod("setProjectId",String.class).invoke(editor,project);
         ui.getMethod("setHasNullLayer",boolean.class).invoke(editor,true);
+        checkRuler(editor);
         Class<?> pass=Class.forName("com.example.astra.PlaneRender");
         Method snapshot=pass.getMethod("preview",Class.forName("com.example.astra.Shots$State"),
             String.class,float.class,float.class,float.class,float.class);
