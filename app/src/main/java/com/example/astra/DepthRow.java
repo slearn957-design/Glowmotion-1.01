@@ -105,10 +105,10 @@ public final class DepthRow implements Function1<Context, View> {
             label.setTextColor(Shots.ink());
             addView(label, new LayoutParams(Studio.dp(context, 72), -2));
 
-            slider = new SeekBar(context);
+            slider = new ArcDial(context);
             slider.setContentDescription("Z Position");
             slider.setMax(MAX_Z - MIN_Z);
-            ColorStateList accent = ColorStateList.valueOf(0xffffbe5d);
+            ColorStateList accent = ColorStateList.valueOf(Shots.CYAN);
             slider.setThumbTintList(accent);
             slider.setProgressTintList(accent);
             addView(slider, new LayoutParams(0, Studio.dp(context, 36), 1));

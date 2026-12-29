@@ -44,7 +44,7 @@ public final class CameraMarkers implements Function1<Context, View> {
             super(c);
             dp=c.getResources().getDisplayMetrics().density;
             slop=ViewConfiguration.get(c).getScaledTouchSlop();
-            pen.setColor(0xffffd54f);
+            pen.setColor(Shots.accent());
         }
         private float at(CameraKeys.Point point) {
             // Account for the existing 1dp border inset and 8dp label padding.

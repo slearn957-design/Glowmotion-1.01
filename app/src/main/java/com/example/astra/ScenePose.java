@@ -76,4 +76,20 @@ final class ScenePose {
         return new ScenePose(world(p.origin), rotate(p.right), rotate(p.down), rotate(p.forward));
     }
 
+    // Orbit is a rigid transform about a point. Interpolate the angles rather
+    // than the eye position, so a half-turn doesn't cut through the subject.
+    static ScenePose camera(float[] key) {
+        ScenePose eye=from(key);
+        if(key.length<11 || (key[6]==0 && key[7]==0)) return eye;
+        ScenePose pivot=from(new float[]{key[8],key[9],key[10],key[6],key[7],0});
+        return pivot.child(new ScenePose(eye.origin.minus(pivot.origin),eye.right,eye.down,eye.forward));
+    }
+
+    static void travel(float[] key,double right,double down,double forward) {
+        Point delta=from(key).rotate(new Point(right,down,forward));
+        key[0]+=delta.x;
+        key[1]+=delta.y;
+        key[2]+=delta.z/PIXELS_PER_Z;
+    }
+
 }

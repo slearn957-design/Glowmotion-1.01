@@ -29,7 +29,7 @@ public final class ShotRows implements Function1<Context, View> {
         this.editor = editor;
         this.select = select;
         pxPerSec = tick;
-        height = Math.max(32f, trackHeight);
+        height = Math.max(18f, trackHeight);
         projectId = Rig.name(editor);
         rig = Rig.load(projectId);
         duration = Math.max(1, Rig.ms(Studio.num(editor, "TotalProjectDuration")));

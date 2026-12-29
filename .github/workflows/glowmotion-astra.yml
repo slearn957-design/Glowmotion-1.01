@@ -41,12 +41,6 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: bash astra/check-device.sh export
-      - name: Collect integration inputs for the editor tests
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: editor-interfaces
-          path: out/interfaces
-          retention-days: 1
-          if-no-files-found: ignore
+          script: |
+            bash astra/check-device.sh export
+            bash astra/check-device.sh camera

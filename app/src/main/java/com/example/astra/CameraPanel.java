@@ -22,12 +22,14 @@ public final class CameraPanel {
     final int duration,original;
     final LinearLayout root;
     final SeekBar seek;
-    final SeekBar[] axes=new SeekBar[6];
-    final TextView[] labels=new TextView[6];
-    final String[] names={"X","Y","Z","Pitch","Yaw","Roll"};
-    final int[] span={3000,3000,3000,360,360,360};
+    final SeekBar[] axes=new SeekBar[Rig.AXES];
+    final TextView[] labels=new TextView[Rig.AXES];
+    final String[] names={"X","Y","Z","Pitch","Yaw","Roll","Orbit tilt","Orbit pan","Pivot X","Pivot Y","Pivot Z"};
+    final int[] span={3000,3000,3000,360,360,360,360,360,3000,3000,3000};
     final TextView key,clock,component;
-    final LinearLayout[] axisRows=new LinearLayout[6];
+    final LinearLayout[] axisRows=new LinearLayout[Rig.AXES];
+    LinearLayout travel;
+    int page;
     int time;
     boolean applied,rotation;
     final Ruler ruler;
@@ -58,17 +60,35 @@ public final class CameraPanel {
         ScrollView sc=new ScrollView(a);
         LinearLayout values=column();sc.addView(values);
         root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
-        for(int i=0;i<axes.length;i++){
+        if(layer.camera){
+            LinearLayout modes=row(values);
+            text(modes,"Move",()->page(0));
+            text(modes,"Turn",()->page(1));
+            text(modes,"Travel",()->page(2));
+            text(modes,"Orbit",()->page(3));
+            text(modes,"Pivot",()->page(4));
+            travel=column();travel.setVisibility(View.GONE);values.addView(travel);
+            LinearLayout line=row(travel);
+            text(line,"Left",()->travel(-30,0,0));
+            text(line,"Forward",()->travel(0,0,50));
+            text(line,"Right",()->travel(30,0,0));
+            line=row(travel);
+            text(line,"Up",()->travel(0,-30,0));
+            text(line,"Back",()->travel(0,0,-50));
+            text(line,"Down",()->travel(0,30,0));
+        }
+        for(int i=0;i<(layer.camera?axes.length:6);i++){
             int axis=i;
             LinearLayout row=axisRows[i]=row(values);
             row.setVisibility(i<3?View.VISIBLE:View.GONE);
             TextView label=labels[i]=text(row,names[i],()->number(axis));
             label.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-            label.setLayoutParams(new LinearLayout.LayoutParams(dp(a,117),dp(a,38)));
-            SeekBar bar=axes[i]=new SeekBar(a);bar.setContentDescription(names[i]);
+            label.setLayoutParams(new LinearLayout.LayoutParams(dp(a,120),dp(a,38)));
+            label.setOnLongClickListener(v->{write(axis,axis==2&&layer.camera?-5:0);return true;});
+            SeekBar bar=axes[i]=new ArcDial(a);bar.setContentDescription(names[i]);
             bar.setMax(2*span[i]);row.addView(bar,new LinearLayout.LayoutParams(0,dp(a,38),1));
             bar.setOnSeekBarChangeListener(new Drag(){
-                void change(int v){write(axis,(v-span[axis])/(axis==2?100f:1f));}
+                void change(int v){write(axis,(v-span[axis])/units(axis));}
             });
         }
         dialog.setOnDismissListener(di->{
@@ -81,11 +101,28 @@ public final class CameraPanel {
         refresh();
     }
     void switchComponent() {
-        rotation=!rotation;
-        component.setText(rotation?"Rotation":"Position");
-        component.setContentDescription(rotation ? "Rotation controls, switch to Position" :
-                                                   "Position controls, switch to Rotation");
-        for(int i=0;i<axisRows.length;i++)axisRows[i].setVisibility((i>=3)==rotation?View.VISIBLE:View.GONE);
+        page(page==0?1:0);
+    }
+    static float units(int axis){return axis==2||axis==10?100f:1f;}
+    void page(int next) {
+        page=next;
+        rotation=page==1;
+        component.setText(new String[]{"Position","Rotation","Travel","Orbit","Pivot"}[page]);
+        component.setContentDescription(component.getText()+" controls");
+        for(int i=0;i<axisRows.length && axisRows[i]!=null;i++){
+            int tab=i<3?0:i<6?1:i<8?3:4;
+            axisRows[i].setVisibility(tab==page?View.VISIBLE:View.GONE);
+        }
+        if(travel!=null)travel.setVisibility(page==2?View.VISIBLE:View.GONE);
+    }
+    void travel(int right,int down,int forward){
+        if(!layer.active(time))return;
+        float[] value=pose();
+        ScenePose.travel(value,right,down,forward);
+        for(int i=0;i<3;i++)if(Math.abs(value[i])*units(i)>span[i]){
+            Shots.warn("At the edge of the current range");return;
+        }
+        savePose(value);
     }
 
     int frame(){
@@ -100,7 +137,7 @@ public final class CameraPanel {
             .setPositiveButton("Apply",(di,w)->{
                 try{
                     float n=Float.parseFloat(box.getText().toString().replace(',','.'));
-                    if(!Float.isFinite(n) || Math.abs(n)>(i==2?30:span[i]))throw new NumberFormatException();
+                    if(!Float.isFinite(n) || Math.abs(n)*units(i)>span[i])throw new NumberFormatException();
                     write(i,n);
                 }catch(NumberFormatException bad){Shots.warn("Value outside slider range");}
             }).show();
@@ -149,8 +186,11 @@ public final class CameraPanel {
     }
     void write(int axis,float n){
         if(!layer.active(time))return;
+        float[] p=pose();p[axis]=n;
+        savePose(p);
+    }
+    void savePose(float[] p){
         synchronized(rig){
-            float[] p=pose();p[axis]=n;
             Rig.Key previous = layer.track.get(time);
             layer.track.put(time,new Rig.Key(p,previous != null && previous.jump));
         }
@@ -172,8 +212,8 @@ public final class CameraPanel {
         key.setEnabled(enabled);key.setAlpha(enabled?1f:.35f);
         for(int i=0;i<axes.length&&axes[i]!=null;i++){
             axes[i].setEnabled(enabled);
-            axes[i].setProgress(span[i]+Math.round(p[i]*(i==2?100:1)));
-            labels[i].setText(names[i]+"  "+(i==2?String.format(Locale.ROOT,"%.2f",p[i]):Math.round(p[i])+(i>2?"°":"")));
+            axes[i].setProgress(span[i]+Math.round(p[i]*units(i)));
+            labels[i].setText(names[i]+"  "+(units(i)>1?String.format(Locale.ROOT,"%.2f",p[i]):Math.round(p[i])+(i>=3&&i<=7?"°":"")));
         }
     }
     LinearLayout column(){LinearLayout v=new LinearLayout(a);v.setOrientation(LinearLayout.VERTICAL);return v;}

@@ -5,7 +5,7 @@ import java.util.*;
 /** Project-time key operations shared by Move and the canvas diamond. */
 public final class KeySync {
     private KeySync() {}
-    static final float[] DEFAULT_CAMERA = {0, 0, -5, 0, 0, 0};
+    static final float[] DEFAULT_CAMERA = {0, 0, -5, 0, 0, 0, 0, 0, 0, 0, 0};
 
     static Rig.Layer selected(Rig r, String type) {
         int i=r.selectedIndex;

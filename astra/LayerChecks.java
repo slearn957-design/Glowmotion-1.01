@@ -130,6 +130,28 @@ public class LayerChecks {
             ScenePose.from(new float[]{0,0,-6,0,0,0}),straight);
         ok(hidden.visibleSource(200,100).isEmpty());
 
+        Rig.Track orbit=new Rig.Track();
+        orbit.put(0,new Rig.Key(new float[]{60,-120,-3,0,0,0,0,0,60,-120,2},false));
+        orbit.put(4000,new Rig.Key(new float[]{60,-120,-3,0,0,0,0,360,60,-120,2},false));
+        ScenePose.Point target=new ScenePose.Point(60,-120,400);
+        for(int ms=0;ms<=4000;ms+=10) {
+            ScenePose eye=ScenePose.camera(orbit.pose(ms));
+            ScenePose.Point cameraPoint=eye.local(target);
+            near((float)cameraPoint.x,0);
+            near((float)cameraPoint.y,0);
+            near((float)cameraPoint.z,1000);
+            near((float)eye.forward.dot(eye.right),0);
+        }
+        float[] travelling={0,0,-5,0,90,0};
+        ScenePose.travel(travelling,200,0,450);
+        near(travelling[0],450);
+        near(travelling[2],-6);
+        float[] tilted={0,0,-5,90,0,0};
+        ScenePose.travel(tilted,0,0,450);
+        near(tilted[1],450);
+        near(tilted[2],-5);
+        ok(new Rig.Key(tilted,false).p.length==Rig.AXES);
+
         // DetailPass high-res decode & zero-halo edge invariants
         ok(DetailPass.decodeCeiling(1600) >= 1920);
         ok(DetailPass.decodeCeiling(2160) >= 3840);
@@ -148,6 +170,6 @@ public class LayerChecks {
         DetailPass.apply(pixels, 71, 59, 1, .7f, .35f, 0);
         ok(!Arrays.equals(pixels, ref));
         for (int i = 0; i < pixels.length; i++) ok((pixels[i] >>> 24) == (ref[i] >>> 24));
-        System.out.println("Build 43 cuts, nonoverlap, exclusive Null, camera U-turn, and zero-halo DetailPass checks passed: " + count);
+        System.out.println("Astra 1.5 orbit, local travel, cuts, nonoverlap, exclusive Null, camera U-turn, and zero-halo DetailPass checks passed: " + count);
     }
 }

@@ -47,3 +47,47 @@ f.write_text(data+f"""
     return-object v0
 .end method
 """)
+
+# Preserve the user's height toggle. All rows, including the 3D rows,
+# start in the compact position and can be enlarged with the same button.
+anchor="    .line 3856\n    invoke-static {v14, v6, v7, v6},"
+replace(f,anchor,"""    .line 3856
+    const/high16 v4, 0x3f000000
+    invoke-static {v4}, Ljava/lang/Float;->valueOf(F)Ljava/lang/Float;
+    move-result-object v4
+    invoke-static {v4, v6, v7, v6},""")
+
+# Remove both theme selectors from TopBar while retaining the middle account
+# control. Keep the compose groups balanced and all other buttons intact.
+import re
+bar=ui/'MainAppScreenKt.smali'
+s=bar.read_text()
+a=s.index('.method public static final TopBar(')
+b=s.index('.end method',a)
+part=s[a:b]
+surfaces=list(re.finditer(r'^    invoke-static/range .*?SurfaceKt;->Surface-T9BRK9s\(.*$',part,re.M))
+assert len(surfaces)==3,len(surfaces)
+for i in (2,0):
+    m=surfaces[i]
+    part=part[:m.start()]+'    nop'+part[m.end():]
+bar.write_text(s[:a]+part+s[b:])
+me=ui/'MeScreenKt.smali'
+s=me.read_text()
+a=s.rindex('    const/4 v2, 0x4',0,s.index('"Theme & Style"'))
+b=s.index('->listOf([Ljava/lang/Object;)',a)
+part=s[a:b].replace('const/4 v2, 0x4','const/4 v2, 0x3',1)
+# Keep the compiler's register assignments for later rows.
+for i,idx in enumerate(('v2','v20','v19','v2')):
+    line=f'    aput-object v{61+i}, v48, {idx}'
+    assert part.count(line)==1
+    part=part.replace(line,'    nop' if not i else
+        f'    const/4 v2, 0x{i-1}\n    aput-object v{61+i}, v48, v2')
+me.write_text(s[:a]+part+s[b:])
+# Change UI accents only, never the colours in the media or LUTs.
+for path in [theme/'ColorKt.smali',theme/'ThemeConfigKt.smali',bar,me]+[
+        ui/(name+'.smali') for name in ['HomeScreenKt','EditorBottomBarKt',
+            'EditorTimelineSequencerKt','TimelineTrackViewsKt','EditorToolSettingsViewsKt']]:
+    if not path.exists(): continue
+    s=path.read_text()
+    s=re.sub(r'0xff(?:ffb749|ffca75|f59e0b|fbbf24|ffd700|facc15|ffbe5d)L','0xff20e0feL',s)
+    path.write_text(s)

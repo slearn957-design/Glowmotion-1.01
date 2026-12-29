@@ -11,11 +11,13 @@ import org.json.*;
  * Half-open camera shots and exclusive per-object parenting. All times are project times.
  */
 public final class Rig {
+    // Older projects supply six components. Missing orbit and pivot values are zero.
+    static final int AXES=11;
     static final class Key {
         final float[] p;
         final boolean jump;
         Key(float[] position, boolean cut) {
-            p = Arrays.copyOf(position, 6);
+            p = Arrays.copyOf(position, AXES);
             jump = cut;
         }
     }
@@ -31,7 +33,15 @@ public final class Rig {
         }
 
         float[] pose(int ms) {
-            return new float[]{at(ms, 0), at(ms, 1), at(ms, 2), at(ms, 3), at(ms, 4), at(ms, 5)};
+            float[] value=new float[AXES];
+            if(isEmpty())return value;
+            Map.Entry<Integer,Key> a=floorEntry(ms),b=ceilingEntry(ms);
+            if(a==null)return b.getValue().p.clone();
+            float[] start=a.getValue().p;
+            if(b==null || b.getValue().jump || a.getKey().equals(b.getKey()))return start.clone();
+            float fraction=(ms-a.getKey())/(float)(b.getKey()-a.getKey());
+            for(int i=0;i<AXES;i++)value[i]=start[i]+(b.getValue().p[i]-start[i])*fraction;
+            return value;
         }
     }
 
@@ -352,7 +362,7 @@ public final class Rig {
     }
 
     static void readKey(JSONArray v, Track track, int offset) throws JSONException {
-        float[] p = new float[6];
+        float[] p = new float[AXES];
         for (int j = 0; j < p.length; j++) p[j] = (float) v.optDouble(j + offset + 2, 0);
         track.put(v.getInt(offset), new Key(p, v.getBoolean(offset + 1)));
     }
@@ -441,9 +451,10 @@ public final class Rig {
             if (!cameraEnabled && viewpoint == null) {
                 if(paint && plane!=null && PlaneRender.needed(r.surface(t,type,false,false),false))
                     return axis==2?1:0;
-                if (axis == 2 && plane != null) {
+                if (plane != null && axis >= 0 && axis <= 2) {
                     double depth = Math.max(1, 1000 + 200*plane.at(t, 2));
-                    return (float) Math.min(10, Math.max(.1, 1000 / depth));
+                    float scale = (float) Math.min(10, Math.max(.1, 1000 / depth));
+                    return axis == 2 ? scale : plane.at(t,axis)*scale;
                 }
                 return axis == 2 ? 1f : 0f;
             }
@@ -481,7 +492,7 @@ public final class Rig {
     }
 
     ScenePose cameraPose(int time, Layer camera) {
-        ScenePose p = ScenePose.from(camera == null ? KeySync.DEFAULT_CAMERA : KeySync.pose(camera, time));
+        ScenePose p = ScenePose.camera(camera == null ? KeySync.DEFAULT_CAMERA : KeySync.pose(camera, time));
         if (camera == null) return p;
         Track parent = parentAt(time, camera.cameraMember());
         return parent.isEmpty() ? p : ScenePose.from(parent.pose(time)).child(p);

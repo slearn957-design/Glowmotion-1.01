@@ -53,7 +53,8 @@ public final class Shots {
     }
     public static long surface(){return background() & 0xffffffffL;}
     public static int background(){return dark()?0xff000000:0xffffffff;}
-    public static int accent(){return dark()?0xffffb749:0xff874500;}
+    public static final int CYAN=0xff20e0fe;
+    public static int accent(){return dark()?CYAN:0xff006679;}
     public static int blue(){return dark()?0xff72d4ff:0xff005b87;}
     public static int ink(){return dark()?0xfff8f8fa:0xff111111;}
     public static List<?> visible(List<?> clips,CameraKeys.Editor e) {
