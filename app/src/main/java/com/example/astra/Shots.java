@@ -19,6 +19,7 @@ public final class Shots {
         void setSelectedTrackType(String type);
         void setActiveToolSetting(String value);
         void setHasNullLayer(boolean enabled);
+        void astraObserve();
         void astraRefresh();
         float getTotalProjectDuration();
         Timed astraSelectedClip();
@@ -210,26 +211,54 @@ public final class Shots {
         LinearLayout values = new LinearLayout(a);
         values.setOrientation(LinearLayout.VERTICAL);
         values.setPadding(dp(a,18),0,dp(a,18),0);
-        SeekBar pitch = new SeekBar(a);
-        SeekBar yaw = new SeekBar(a);
-        pitch.setMax(180);
-        pitch.setProgress(65);
-        yaw.setMax(360);
-        yaw.setProgress(205);
-        for (SeekBar bar : Arrays.asList(pitch, yaw)) {
-            String name = bar == pitch ? "Pitch" : "Yaw";
-            TextView label = new TextView(a);
-            label.setText(name);
+        ScenePose before=rig.editView;
+        boolean parallel=rig.orthographicEditView;
+        boolean[] keep={false};
+        ArcDial pitch=new ArcDial(a), yaw=new ArcDial(a);
+        pitch.setMax(1800);yaw.setMax(3600);
+        boolean previous=before!=null&&!parallel;
+        pitch.setProgress(previous?(int)Math.round(900+10*Math.toDegrees(Math.asin(
+                Math.max(-1,Math.min(1,before.forward.y))))):650);
+        yaw.setProgress(previous?(int)Math.round(1800+10*Math.toDegrees(
+                Math.atan2(before.forward.x,before.forward.z))):2050);
+        Runnable preview=()->{
+            rig.editView((pitch.getProgress()-900)*.1f,(yaw.getProgress()-1800)*.1f,false);
+            editor.astraRefresh();
+        };
+        for(ArcDial bar:Arrays.asList(pitch,yaw)){
+            String name=bar==pitch?"Pitch":"Yaw";
+            int zero=bar.getMax()/2;
+            LinearLayout row=new LinearLayout(a);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            values.addView(row,-1,dp(a,49));
+            TextView label=new TextView(a);
             label.setTextColor(ink());
+            Runnable refresh=()->label.setText(String.format(Locale.ROOT,"%s  %.1f°",name,(bar.getProgress()-zero)*.1f));
+            refresh.run();
+            label.setOnLongClickListener(v->{bar.setProgress(zero);refresh.run();preview.run();return true;});
+            row.addView(label,new LinearLayout.LayoutParams(dp(a,118),-1));
+            label.setGravity(android.view.Gravity.CENTER_VERTICAL);
             bar.setContentDescription(name);
-            values.addView(label);
-            values.addView(bar);
+            row.addView(bar,new LinearLayout.LayoutParams(0,-1,1));
+            bar.setOnSeekBarChangeListener(new CameraPanel.Drag(){
+                void change(int value){refresh.run();preview.run();}
+            });
         }
-        dialog(a).setTitle("Free 3D view").setView(values).setNegativeButton("Cancel",null)
-            .setPositiveButton("Apply",(di,which)->{
-                rig.editView((float)pitch.getProgress()-90, yaw.getProgress()-180, false);
-                editor.astraRefresh();
-            }).show();
+        AlertDialog popup=dialog(a).setTitle("Free 3D view").setView(values)
+                .setNegativeButton("Cancel",null).setPositiveButton("Apply",(di,which)->keep[0]=true).create();
+        popup.setOnDismissListener(di->{
+            if(keep[0])return;
+            synchronized(rig){rig.editView=before;rig.orthographicEditView=parallel;}
+            editor.astraRefresh();
+        });
+        popup.show();
+        android.view.Window window=popup.getWindow();
+        if(window!=null){
+            window.setGravity(android.view.Gravity.BOTTOM);
+            window.setDimAmount(.08f);
+            window.setLayout(-1,-2);
+        }
+        preview.run();
     }
 
     static AlertDialog.Builder dialog(Activity a) {

@@ -22,15 +22,15 @@ def install(root):
 .class public final {hook}
 .super {obj}
 .implements {fn}
-.field private final root:{scene}
+.field private final root:{state}
 .field private final id:{string}
 .field private final sx:F
 .field private final sy:F
 
-.method private constructor <init>({scene}{string}FF)V
+.method private constructor <init>({state}{string}FF)V
     .locals 0
     invoke-direct {{p0}}, Ljava/lang/Object;-><init>()V
-    iput-object p1,p0,{hook}->root:{scene}
+    iput-object p1,p0,{hook}->root:{state}
     iput-object p2,p0,{hook}->id:{string}
     iput p3,p0,{hook}->sx:F
     iput p4,p0,{hook}->sy:F
@@ -39,13 +39,12 @@ def install(root):
 
 .method public static group({state}{mod}){mod}
     .locals 4
-    invoke-static {{p0}}, {scene}->preview({state}){scene}
-    move-result-object v1
-    if-eqz v1, :done
+    if-eqz p0, :done
+    move-object v1,p0
     new-instance v0,{hook}
     const/4 v2,0
     const/4 v3,0
-    invoke-direct {{v0,v1,v2,v3,v3}}, {hook}-><init>({scene}{string}FF)V
+    invoke-direct {{v0,v1,v2,v3,v3}}, {hook}-><init>({state}{string}FF)V
     invoke-static {{p1,v0}}, {wrap}
     move-result-object p1
     :done
@@ -64,7 +63,7 @@ def install(root):
     check-cast p1,{string}
     new-instance v0,{hook}
     const/4 v1,0
-    invoke-direct {{v0,v1,p1,p3,p4}}, {hook}-><init>({scene}{string}FF)V
+    invoke-direct {{v0,v1,p1,p3,p4}}, {hook}-><init>({state}{string}FF)V
     invoke-static {{p5,v0}}, {wrap}
     move-result-object p5
     :done
@@ -86,8 +85,11 @@ def install(root):
     move-result v2
     invoke-static {{v9,v10}}, Landroidx/compose/ui/geometry/Size;->getHeight-impl(J)F
     move-result v3
-    iget-object v8,p0,{hook}->root:{scene}
+    iget-object v8,p0,{hook}->root:{state}
     if-eqz v8,:child
+    invoke-static {{v8}}, {scene}->preview({state}){scene}
+    move-result-object v8
+    if-eqz v8,:direct
     invoke-virtual {{v8,v0,v2,v3}}, {scene}->open({canvas}FF)V
     :root_start
     invoke-interface {{p1}}, {scope}->drawContent()V

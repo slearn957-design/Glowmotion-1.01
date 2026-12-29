@@ -3,6 +3,7 @@ import android.graphics.*;
 import android.media.*;
 import android.net.Uri;
 import android.os.Looper;
+import org.json.JSONArray;
 import java.io.*;
 import java.lang.reflect.*;
 import java.util.*;
@@ -183,6 +184,7 @@ public class ExportProbe {
         }
         org.json.JSONArray data=new org.json.JSONArray().put(new org.json.JSONArray().put(true)
             .put(new org.json.JSONArray().put(true).put(1).put(0).put(3500).put(100).put(camera).put(new org.json.JSONArray())));
+        data.put(new JSONArray().put("main").put(0).put(false).put(0).put(0).put(25));
         data.put(new org.json.JSONArray().put("near").put(0).put(false).put(0).put(0).put(1).put(0).put(0).put(0));
         for(int[] p:new int[][]{{0,0},{1500,60},{2000,90},{2500,180},{3000,0}}){
             data.put(new org.json.JSONArray().put("far").put(p[0]).put(true).put(0).put(0).put(10).put(0).put(p[1]).put(0));
@@ -210,6 +212,7 @@ public class ExportProbe {
             new org.json.JSONArray().put(0).put(true).put(0).put(0).put(-5).put(0).put(0).put(0));
         org.json.JSONArray data=new org.json.JSONArray().put(new org.json.JSONArray().put(true)
             .put(new org.json.JSONArray().put(true).put(1).put(0).put(3000).put(100).put(camera).put(new org.json.JSONArray())));
+        data.put(new JSONArray().put("black").put(0).put(false).put(0).put(0).put(25));
         data.put(new org.json.JSONArray().put("fixed").put(0).put(false).put(0).put(0).put(15).put(0).put(0).put(0));
         float[] zs={16,5.44f,-4.5f,-.68f,3.27f,16};
         for(int i=0;i<zs.length;i++)data.put(new org.json.JSONArray().put("moving").put(i*500)
@@ -234,7 +237,6 @@ public class ExportProbe {
             new org.json.JSONArray().put(0).put(true).put(0).put(0).put(-5).put(0).put(0).put(0));
         org.json.JSONArray data=new org.json.JSONArray().put(new org.json.JSONArray().put(true)
             .put(new org.json.JSONArray().put(true).put(1).put(0).put(2000).put(100).put(cam).put(new org.json.JSONArray())));
-        data.put(new org.json.JSONArray().put("base").put(0).put(false).put(0).put(0).put(0).put(0).put(0).put(0));
         for(int[] r:new int[][]{{0,0,45},{500,0,-45},{1000,45,0},{1500,-45,0}}){
             data.put(new org.json.JSONArray().put("rotating").put(r[0]).put(true).put(0).put(0).put(0).put(r[1]).put(r[2]).put(0));
         }
@@ -243,6 +245,69 @@ public class ExportProbe {
         Method read=cls.getDeclaredMethod("read",org.json.JSONArray.class);read.setAccessible(true);
         read.invoke(load.invoke(null,project),data);
         export("sliced.mp4",true);
+    }
+    static void renderRig(String movie,JSONArray data)throws Exception {
+        Class<?> cls=Class.forName("com.example.astra.Rig");
+        Method load=cls.getDeclaredMethod("load",String.class);load.setAccessible(true);
+        Method read=cls.getDeclaredMethod("read",JSONArray.class);read.setAccessible(true);
+        read.invoke(load.invoke(null,project),data);
+        export(movie,true);
+    }
+    static JSONArray shot(JSONArray keys){
+        return new JSONArray().put(true).put(new JSONArray().put(true).put(1).put(0)
+            .put(Math.round(duration*1000)).put(100).put(keys).put(new JSONArray()));
+    }
+    // Re-import the app's 120 fps encode. A still frame or poster used for
+    // video would miss the colour transitions away from the moving subject.
+    static void video(boolean pip)throws Exception{
+        layers.clear();keys.clear();order.clear();
+        duration=1f;fps=24;
+        source=Uri.fromFile(new File(root,"timing.mp4"));
+        if(pip)photo("canvas",card(w,h,0xffffc510),"main",0,1,0,0,1);
+        String id=pip?"livePip":"liveMain";
+        layers.add(defaults("LayerExportSpec",1,pip?"overlay":"main",2,id,3,source,4,"Video",5,0f,6,1f,9,0f,10,0f,11,1f,52,true));
+        order.add(0,"clip:"+id);
+        if(!pip)photo("title",card(120,120,0xffffc510),"overlay",0,1,0,0,.30f);
+        JSONArray data=new JSONArray().put(shot(new JSONArray().put(new JSONArray().put(0).put(true).put(0).put(0).put(-5))));
+        for(int[] step:new int[][]{{0,1},{250,-1},{750,1}})
+            data.put(new JSONArray().put(pip?id:"title").put(step[0]).put(true).put(0).put(0).put(step[1]));
+        renderRig(pip?"video-pip.mp4":"video-main.mp4",data);
+    }
+    static void directions()throws Exception{
+        layers.clear();keys.clear();order.clear();source=null;
+        duration=3.5f;fps=24;
+        JSONArray cam=new JSONArray();
+        for(int[] a:new int[][]{{0,0},{0,90},{0,180},{0,270},{0,360},{90,0},{-90,0}})
+            cam.put(new JSONArray().put(cam.length()*500).put(true).put(0).put(0).put(5).put(a[0]).put(a[1]).put(0));
+        JSONArray data=new JSONArray().put(shot(cam));
+        int[][] faces={{0,0,10,0,0,0xff1660fb},{1000,0,5,0,90,0xff20ef34},
+            {0,0,1,0,0,0xfff02718},{-1000,0,5,0,-90,0xfff5d000},
+            {0,1000,5,90,0,0xffe91eee},{0,-1000,5,-90,0,0xff12eae5}};
+        for(int i=0;i<faces.length;i++){
+            int[] p=faces[i];
+            String id="face-"+i;
+            photo(id,card(192,192,p[5]),i==0?"main":"overlay",0,duration,0,0,.45f);
+            data.put(new JSONArray().put(id).put(0).put(false).put(p[0]).put(p[1]).put(p[2]).put(p[3]).put(p[4]).put(0));
+        }
+        renderRig("directions.mp4",data);
+    }
+    static void groupOrbit()throws Exception{
+        layers.clear();keys.clear();order.clear();source=null;
+        duration=2f;fps=24;
+        photo("left",card(120,120,0xfff02718),"main",0,duration,0,0,.22f);
+        photo("right",card(120,120,0xff1660fb),"overlay",0,duration,0,0,.22f);
+        JSONArray cam=new JSONArray(),group=new JSONArray();
+        for(int[] a:new int[][]{{0,0,0},{500,0,90},{1000,180,0},{1500,360,0}}){
+            cam.put(new JSONArray().put(a[0]).put(true).put(0).put(0).put(-5)
+                .put(0).put(0).put(0).put(0).put(a[1]).put(0).put(0).put(0));
+            group.put(new JSONArray().put(a[0]).put(true).put(0).put(0).put(0).put(0).put(0).put(a[2]));
+        }
+        JSONArray block=shot(cam).put(new JSONArray().put(false).put(1).put(0).put(2000).put(100).put(group)
+                .put(new JSONArray().put("left").put("right")));
+        JSONArray data=new JSONArray().put(block);
+        data.put(new JSONArray().put("left").put(0).put(false).put(-100).put(0).put(0));
+        data.put(new JSONArray().put("right").put(0).put(false).put(100).put(0).put(0));
+        renderRig("group.mp4",data);
     }
     static void grade()throws Exception{
         layers.clear();keys.clear();order.clear();source=null;
@@ -283,6 +348,7 @@ public class ExportProbe {
         System.out.println("Android MediaExtractor verified 120 samples and all 120 timestamps.");
         perspective();
         crossing(false);crossing(true);grade();sliced();
+        directions();groupOrbit();video(false);video(true);
     }
     public static void main(String[] argv){
         try{run();System.exit(0);}catch(Throwable e){e.printStackTrace();System.exit(1);}

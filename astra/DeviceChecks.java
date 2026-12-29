@@ -45,6 +45,10 @@ public class DeviceChecks {
         call(e,"clearToolSession");
         call(e,"setSelectedTrackType","main");call(e,"setSelectedClipId","two");
         if(!"None".equals(api.getMethod("name",editor).invoke(null,e)))throw new AssertionError("Second clip changed");
+        begin.invoke(null,e);
+        call(e,"applyFilterToSelectedLayer","LUT:Sunset");
+        call(e,"clearToolSession");
+        if(!"LUT:Sunset".equals(api.getMethod("name",editor).invoke(null,e)))throw new AssertionError("B lost its own LUT");
         call(e,"setSelectedTrackType",(Object)null);call(e,"setSelectedClipId",(Object)null);
         begin.invoke(null,e);
         call(e,"applyFilterToSelectedLayer","LUT:Blue Ice");
@@ -92,7 +96,23 @@ public class DeviceChecks {
                 if(!Objects.equals(call(original,getter),call(loaded,getter)))throw new AssertionError("Filter JSON "+i+" "+getter);
         }
         if(!"LUT:Vintage Film".equals(call(reloaded.get(0),"getAppliedFilter")))throw new AssertionError("Clip LUT");
-        System.out.println("Independent LUTs, default, new layer with no selection and four separate JSON owners passed");
+        if(!"LUT:Sunset".equals(call(reloaded.get(1),"getAppliedFilter")))throw new AssertionError("Second clip LUT");
+        // A preview transfer must keep an existing committed grade as well as
+        // the never-edited default of the other case.
+        call(e,"setSelectedTrackType","main");call(e,"setSelectedClipId","two");
+        begin.invoke(null,e);
+        call(e,"applyFilterToSelectedLayer","LUT:Tokyo Neon");
+        Object extra=add.invoke(null,e);
+        if(!"LUT:Tokyo Neon".equals(call(extra,"getAppliedFilter")))throw new AssertionError("Transferred preview");
+        if(!"LUT:Sunset".equals(call(((List<?>)call(e,"getMainClips")).get(1),"getAppliedFilter")))
+            throw new AssertionError("Overwrote B's committed filter");
+        Set<Object> ids=new HashSet<>();
+        for(int i=0;i<13;i++){
+            Object row=add.invoke(null,e);
+            if(!ids.add(call(row,"getId")))throw new AssertionError("Reused filter owner");
+        }
+        if(((List<?>)call(e,"getAdjustmentClips")).size()!=16)throw new AssertionError("Filter layer limit");
+        System.out.println("Both independent clip LUTs, default, new row without selection, JSON reload and 16 filter owners passed");
     }
     public static void main(String[] args)throws Exception{
         Class.forName("android.os.Looper").getMethod("prepareMainLooper").invoke(null);
@@ -329,6 +349,16 @@ public class DeviceChecks {
                 }
             }
         }
+        // Main's default position has no key. It must still be occludable at
+        // Z=0 with a Camera, even when the PIP is the only layer ever edited.
+        front.clear();
+        for(float z:new float[]{-1,1,-1,1}) {
+            moving.put(0,key.newInstance(new float[]{0,0,z},false));
+            List<?> draw=(List<?>)call(scene,"astraDrawTokens");
+            int ai=draw.indexOf("clip:a"),bi=draw.indexOf("clip:b");
+            if(ai<0||bi<0||(bi<ai)!=(z<0))throw new AssertionError("Default main depth "+z+" "+draw);
+        }
+        System.out.println("Unedited main at Z=0 swaps with a moving PIP under a camera.");
         filters(s.getClass());
         System.out.println("56 draws: main/PIP and PIP/PIP, both track orders and selections, reversed Z");
         System.out.println("Signed Android camera Z=5 turns past Z=1 and Z=10 at 0°, 180° and 360°.");

@@ -12,7 +12,7 @@ rc=0
 adb shell 'CLASSPATH=/data/local/tmp/probe.jar:/data/local/tmp/astra.apk app_process / ExportProbe' || rc=$?
 adb pull /data/local/tmp/glowtest/timing.mp4 smoke/ || true
 adb pull /data/local/tmp/glowtest/planes.mp4 smoke/ || true
-for clip in cross reverse grade sliced; do
+for clip in cross reverse grade sliced directions group video-main video-pip; do
     adb pull "/data/local/tmp/glowtest/$clip.mp4" smoke/ || true
 done
 adb logcat -d > "$tmp/log"

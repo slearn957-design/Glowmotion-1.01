@@ -157,7 +157,7 @@ try:
     assert shell("pidof",pkg)
     print("Camera cuts, seek, linked video, overlapping Nulls and exclusive ownership passed.",flush=True)
     assert any(n.get('text') in {'49', '50', '51'} for n in boosted), 'Glow slider did not change'
-    assert any(n.get("text") and re.fullmatch(r"5\.[0-9]{2}",n.get("text")) and 5 <= float(n.get("text")) <= 5.6
+    assert any(n.get("text") and re.fullmatch(r"7\.[0-9]{2}",n.get("text")) and 7.6 <= float(n.get("text")) <= 7.90
                for n in shifted), "Main depth did not change"
     assert timestamp(paused) > timestamp(initial), 'Playhead did not advance on raw 144p'
     print('Raw playhead advanced, Main Move, HDR and Camera with a video opened.', flush=True)

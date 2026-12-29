@@ -16,12 +16,14 @@ import java.util.*;
 public final class DepthScene {
     private static final ThreadLocal<Frame> current=new ThreadLocal<>();
     final Map<String,PlaneProjection> poses=new HashMap<>();
+    private static final String TRACE="AstraDepth";
+    private static boolean tracing(){return android.util.Log.isLoggable(TRACE,android.util.Log.DEBUG);}
     boolean ortho;
     private boolean tilted;
 
     private void add(Rig rig,int t,String id,String type,boolean enabled,boolean editing) {
         if(!("main".equals(type)||"overlay".equals(type)||"text".equals(type)))return;
-        if(PlaneRender.backdrop(rig,t,id,type))return;
+        if(PlaneRender.backdrop(rig,t,id,type,enabled,editing))return;
         PlaneProjection p=rig.surface(t,id,enabled,editing);
         if(!ortho && p.edgeOn)return;
         poses.put(id,p);
@@ -29,6 +31,7 @@ public final class DepthScene {
     }
     public static DepthScene preview(Shots.State state) {
         if(state==null || state.getProjectId()==null)return null;
+        state.astraObserve();
         Rig rig=Rig.load(state.getProjectId());
         synchronized(rig) {
             if(rig.planes.isEmpty() && rig.layers.isEmpty() && rig.editView==null)return null;
@@ -44,6 +47,7 @@ public final class DepthScene {
                 if(!Shots.active(state.getCurrentTimeSecs(),c.getStartSecs(),c.getDurationSecs()))continue;
                 scene.add(rig,t,item.getId(),item.getTrackType(),state.getHasNullLayer(),true);
             }
+            if(tracing())android.util.Log.d(TRACE,"poses="+scene.poses.size()+" tilted="+scene.tilted);
             return scene.tilted && scene.poses.size()>1?scene:null;
         }
     }
@@ -72,7 +76,10 @@ public final class DepthScene {
         if(f.target==null){f.target=canvas; f.width=canvas.getWidth();f.height=canvas.getHeight();f.setBounds();}
         // A nested graphics layer has its own space. Never redirect an
         // unrelated draw or a child of the content currently being recorded.
-        if(f.busy!=null||f.target!=canvas||f.width<=0||f.height<=0)return null;
+        if(f.busy!=null||f.target!=canvas||f.width<=0||f.height<=0){
+            if(tracing())android.util.Log.d(TRACE,"nested draw="+(f.target!=canvas));
+            return null;
+        }
         if(canvas.isHardwareAccelerated() && Build.VERSION.SDK_INT<29)return null;
         ListDraw draw=canvas.isHardwareAccelerated()?new Hardware():new Software();
         Canvas out=draw.record(f.width,f.height);
@@ -94,9 +101,11 @@ public final class DepthScene {
         current.remove();
         if(f==null)return;
         if(f.busy!=null)f.busy.end();
+        if(tracing())android.util.Log.d(TRACE,"captured="+f.parts.size());
         if(!success || f.parts.isEmpty())return;
         List<Part> result=new ArrayList<>();
         split(f.parts,result);
+        if(tracing())android.util.Log.d(TRACE,"fragments="+result.size());
         Canvas canvas=f.target;
         for(Part part:result) {
             int count=canvas.save();

@@ -92,3 +92,48 @@ for i in range(60):
         hole=rgb(i,b[0],285)
         assert hole[2]>160 and hole[0]<95,(i,hole)
 print("60 MP4 frames with near and far halves, reverse tilt, pitch, and transparent holes passed.")
+
+def decode(movie,n):
+    data=subprocess.check_output([decoder,"-v","error","-i","smoke/"+movie+".mp4","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgb24","-"])
+    assert len(data)==n*640*360*3,(movie,len(data))
+    return data
+
+raw=decode("directions",84)
+colours=[(22,96,251),(32,239,52),(240,39,24),(245,208,0),(22,96,251),(233,30,238),(18,234,229)]
+for i in range(84):
+    p=rgb(i,180,320)
+    if i%12==5:print("Look",i//12,p,flush=True)
+    assert distance(p,colours[i//12])<34,(i,p)
+print("Camera at Z=5, yaw 0, 90, 180, 270, 360, then pitch +90 and -90 passed.")
+raw=decode("group",48)
+for i in range(48):
+    a,b=[((80,320),(280,320)),((180,220),(180,420)),((280,320),(80,320)),((80,320),(280,320))][i//12]
+    p,q=rgb(i,*a),rgb(i,*b)
+    if i%12==5:print("Group",i//12,p,q,flush=True)
+    assert distance(p,colours[2])<35 and distance(q,colours[0])<35,(i,p,q)
+print("Null roll, two members and parent spacing, camera orbit to 180 and back to 360 passed.")
+
+raw=decode("timing",120)
+source_centres=[rgb(i,180,320) for i in range(120)]
+del raw
+for name in ("video-main","video-pip"):
+    raw=decode(name,24)
+    for i in range(24):
+        p,q=rgb(i,180,320),rgb(i,180,150)
+        front=6<=i<18
+        yellow=front if name=="video-main" else not front
+        if i in (3,9,15,21):print(name,i,p,q,flush=True)
+        if yellow:
+            assert distance(p,(255,197,16))<40,(name,i,p)
+        else:
+            # The source has a clip boundary at 0.25 and 0.75 s. A decoder
+            # may choose either adjacent source timestamp at the boundary.
+            delta=min(distance(p,t) for t in source_centres[max(0,i*5-1):i*5+2])
+            assert delta<55,(name,i,p,delta)
+        if name=="video-main" and i not in (5,6,17,18):
+            expected=(32,240,48) if front else (145,32,216)
+            assert distance(q,expected)<42,(name,i,q)
+        if name=="video-pip" and 8<=i<16:
+            r=rgb(i,180,108)
+            assert distance(r,(32,240,48))<42,(name,i,r)
+    print(name,"decoded video on the front and back of the photo passed.")

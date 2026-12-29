@@ -115,9 +115,21 @@ def install(root):
     move-result v2
     invoke-static {{v0,v1,v2}}, {api}->recordLook({editor}{s}F)V
 """+done))
-    file.write_text(data)
+    file.write_text(data+f"""
+.method public final astraFilterTarget(){tc}
+    .locals 1
+{backing}
+    invoke-virtual {{v0}}, {state}->getSelectedClip(){tc}
+    move-result-object v0
+    return-object v0
+.end method
+""")
     file=ui/'EditorToolSettingsViewsKt.smali'
     data=single(file.read_text(),'const-string v136, "Filter Layer"','const-string v136, "+ Add as layer"')
+    # A filter with no owner will create a new row. The original label
+    # incorrectly used whichever main or PIP clip was under the playhead.
+    data=single(data,f'{holder}->getActiveAdjustTargetClip(){tc}',f'{holder}->astraFilterTarget(){tc}')
+    data=single(data,'const-string v11, "Master Filter"','const-string v11, "New filter layer"')
     file.write_text(data)
 
     # Never replace the main clip's explicit Default with the last UI selection.

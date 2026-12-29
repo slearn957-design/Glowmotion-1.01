@@ -64,13 +64,19 @@ try:
     inspect('apply-again')
     toolbar(all_tracks('no-owner'),'Filter',True)
     empty=inspect('filter-without-owner')
-    assert not has(empty,'100%'),'Leaked prior filter selection'
+    assert has(empty,'New filter layer') and not has(empty,'100%'),'Leaked prior filter selection'
     tap(empty,'^Vintage Film filter preview$')
     another=inspect('second-filter')
-    assert has(another,'Layer: Filter 2'),'Missing second owner'
+    # LUT opens its intensity sub-view, which has no owner heading.
+    assert has(another,'Vintage Film Adjustments') and has(another,'80%')
     tap(another,'^Apply$')
     second=inspect('second-applied')
     assert has(second,'Trim Adjustment Start')
+    assert any('Filter 2' in n.get('text','') for n in second),'Missing second row'
+    toolbar(second,'Edit',False)
+    reopened=inspect('second-reopened')
+    assert has(reopened,'Layer: Filter 2') or has(reopened,'Vintage Film Adjustments')
+    assert has(reopened,'80%'),'Layer strength lost on reselect'
     print('Two separate filter rows, reselect, selected trim handle and CC strength passed',flush=True)
     print('1080p grayscale chart, HDR and CC filter rendered',flush=True)
 finally:

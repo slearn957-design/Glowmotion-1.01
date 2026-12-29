@@ -155,12 +155,15 @@ public final class PlaneRender {
         }
     }
 
-    static boolean backdrop(Rig r,int t,String id,String kind) {
+    static boolean backdrop(Rig r,int t,String id,String kind,boolean enabled,boolean editing) {
+        // An untouched main clip belongs to the Z=0 plane under a camera.
+        // Only keep the historic always-behind behaviour in the flat editor.
+        if((enabled && r.cameraAt(t)!=null) || (editing && r.editView!=null))return false;
         Rig.Track keys=r.planes.get(id);
         return "main".equals(kind) && (keys==null || keys.isEmpty()) && r.parentAt(t,id).isEmpty();
     }
     private static double depth(Rig r,int t,String id,String kind,boolean enabled,boolean editing) {
-        if(backdrop(r,t,id,kind))return Double.POSITIVE_INFINITY;
+        if(backdrop(r,t,id,kind,enabled,editing))return Double.POSITIVE_INFINITY;
         return r.surface(t,id,enabled,editing).center.z;
     }
     public static List<?> order(List<?> rows,String project,float seconds,boolean enabled,boolean editing) {
@@ -170,8 +173,7 @@ public final class PlaneRender {
             if(rig.planes.isEmpty() && rig.layers.isEmpty())return rows;
             int t=Rig.ms(seconds);
             IdentityHashMap<Object,Double> depths=new IdentityHashMap<>();
-            // Preserve normal timeline order at equal depths, and leave the
-            // unlinked main track behind the stack like the editor does.
+            // Preserve normal timeline order at equal depths.
             for(Object value:rows) {
                 String id=editing?((Preview)value).getId():((Source)value).getClipId();
                 String kind=editing?((Preview)value).getTrackType():((Shots.Source)value).getTrackType();
