@@ -102,3 +102,6 @@ replace(ui/'EditorTimelineSequencerKt.smali','    const/16 v3, 0xaf',
     invoke-static {{v1}}, Lcom/example/astra/Shots;->timelineHeight({state})F
     move-result v3
     float-to-int v3, v3""")
+
+import depth46
+depth46.install(root)

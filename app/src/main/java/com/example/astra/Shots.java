@@ -74,6 +74,12 @@ public final class Shots {
     public static List<String> tools(List<String> items,CameraKeys.Editor e){
         if(CAM.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move","View");
         if(NIL.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move","Layers","View");
+        if("adjustment".equals(e.getSelectedTrackType()) &&
+            FilterLayers.isFilter(((FilterLayers.Editor)e).astraOwner())){
+            List<String> tools=new ArrayList<>(items);
+            tools.add(1,"+ Filter");
+            return tools;
+        }
         int pos=items.indexOf("Null Camera");
         if(pos<0)return items;
         List<String> copy=new ArrayList<>(items);
@@ -127,6 +133,17 @@ public final class Shots {
             .setNegativeButton("Cancel",null).show();
     }
     public static boolean action(CameraKeys.Editor editor,String name) {
+        if("adjustment".equals(editor.getSelectedTrackType()) &&
+                ("Trim".equals(name)||"+ Filter".equals(name))) {
+            FilterLayers.Editor state=(FilterLayers.Editor)editor;
+            FilterLayers.Clip row=state.astraOwner();
+            if(FilterLayers.isFilter(row)){
+                editor.setPlaying(false);
+                if("+ Filter".equals(name))FilterLayers.add(state);
+                else if(foreground()!=null)filterRange(foreground(),state,row);
+                return true;
+            }
+        }
         boolean add="Camera".equals(name)||"Null".equals(name);
         if(!selected(editor)&&!add)return false;
         State e=(State)editor;
@@ -248,6 +265,34 @@ public final class Shots {
                 if(r.trim(l,from,to,d)){select(e,r,r.layers.indexOf(l));dlg.dismiss();return;}
             }catch(NumberFormatException ignored){}
             warn("Check the range and overlapping layers");
+        });
+    }
+    private static void filterRange(Activity a,FilterLayers.Editor e,FilterLayers.Clip owner){
+        LinearLayout fields=new LinearLayout(a);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        int pad=dp(a,18);fields.setPadding(pad,0,pad,0);
+        EditText[] times=new EditText[2];
+        for(int i=0;i<2;i++){
+            LinearLayout row=new LinearLayout(a);
+            EditText value=times[i]=new EditText(a);
+            value.setSingleLine(true);value.setSelectAllOnFocus(true);
+            value.setTextColor(ink());value.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            value.setContentDescription(i==0?"Start seconds":"End seconds");
+            value.setText(Float.toString(owner.getStartSecs()+(i==0?0:owner.getDurationSecs())));
+            Button button=new Button(a);button.setText(i==0?"Start here":"End here");
+            button.setOnClickListener(v->value.setText(Float.toString(e.getCurrentTimeSecs())));
+            row.addView(value,new LinearLayout.LayoutParams(0,-2,1));row.addView(button);fields.addView(row);
+        }
+        AlertDialog dialog=dialog(a).setTitle("Trim · "+owner.getName()).setView(fields)
+            .setNegativeButton("Cancel",null).setPositiveButton("Apply",null).show();
+        dialog.getButton(-1).setOnClickListener(v->{
+            try{
+                float start=Float.parseFloat(times[0].getText().toString().replace(',','.'));
+                float end=Float.parseFloat(times[1].getText().toString().replace(',','.'));
+                if(Float.isFinite(start)&&Float.isFinite(end)&&start>=0&&
+                    FilterLayers.trim(e,owner.getId(),Rig.ms(start),Rig.ms(end))){dialog.dismiss();return;}
+            }catch(NumberFormatException ignored){}
+            times[1].setError("Choose at least 0.10 s within the timeline");
         });
     }
     static void members(Activity a,State e,Rig r,Rig.Layer l){

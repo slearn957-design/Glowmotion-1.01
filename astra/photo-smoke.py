@@ -20,6 +20,9 @@ def toolbar(nodes,name,left):
         if any(n.get('text')==name for n in nodes):
             tap(nodes,'^'+name+'$')
             return
+        titles=[n.get('text','') for n in nodes]
+        if 'Camera' in titles or 'Overlay' in titles or 'Split' in titles or 'To Main' in titles:left=True
+        elif 'Replace' in titles or 'Auto CC' in titles or 'Motion Track' in titles:left=False
         x1,x2=(.73,.29) if left else (.29,.73)
         shell('input','swipe',str(int(x1*w)),str(int(h*.96)),str(int(w*x2)),str(int(h*.96)),'590')
         nodes=inspect('find-'+name+str(i))
@@ -28,6 +31,8 @@ try:
     with tempfile.TemporaryDirectory() as td:
         f=pathlib.Path(td)/"Bars.png";chart(f);initial=load_clip(str(f),"DetailBars")
     w,h=map(int,re.findall(r'\d+',shell('wm','size'))[-2:])
+    def has(nodes,text):
+        return any(text in (n.get('text'),n.get('content-desc')) for n in nodes)
     def all_tracks(name):
         shell('input','tap',str(int(w*.1)),str(int(h*.32)))
         return inspect(name)
@@ -42,7 +47,31 @@ try:
     looks=inspect('looks')
     tap(looks,'^DARK$|^ROS. HDR$')
     time.sleep(2)
-    inspect('filtered')
+    graded=inspect('filtered')
+    assert has(graded,'Layer: Filter 1') and has(graded,'100%'),"No independent filter owner"
+    tap(graded,'^Apply$')
+    committed=inspect('layer-committed')
+    if not has(committed,"Trim Adjustment Start"):
+        target=next((n for n in committed if n.get('text')=='Filter 1'),None)
+        if target is not None:
+            tap([target],'^Filter 1$')
+            committed=inspect('layer-reselected')
+    assert has(committed,'Trim Adjustment Start'),'Missing filter start handle'
+    toolbar(committed,'Edit',False)
+    reopened=inspect('layer-reopened')
+    assert has(reopened,'Layer: Filter 1') and has(reopened,'100%'),"CC lost on reopen"
+    tap(reopened,'^Apply$')
+    inspect('apply-again')
+    toolbar(all_tracks('no-owner'),'Filter',True)
+    empty=inspect('filter-without-owner')
+    assert not has(empty,'100%'),'Leaked prior filter selection'
+    tap(empty,'^Vintage Film filter preview$')
+    another=inspect('second-filter')
+    assert has(another,'Layer: Filter 2'),'Missing second owner'
+    tap(another,'^Apply$')
+    second=inspect('second-applied')
+    assert has(second,'Trim Adjustment Start')
+    print('Two separate filter rows, reselect, selected trim handle and CC strength passed',flush=True)
     print('1080p grayscale chart, HDR and CC filter rendered',flush=True)
 finally:
     logs=adb("logcat","-d","-b","crash",check=False).decode(errors="replace")

@@ -152,6 +152,56 @@ public class LayerChecks {
         near(tilted[2],-5);
         ok(new Rig.Key(tilted,false).p.length==Rig.AXES);
 
+        Rig lens=Rig.load("zoom-keys");
+        lens.addLayerAt(true,0,3000);
+        float[] end=KeySync.DEFAULT_CAMERA.clone();
+        end[Rig.LENS]=2;
+        lens.layers.get(0).track.put(0,new Rig.Key(new float[]{0,0,-5,0,0,0},false));
+        lens.layers.get(0).track.put(1000,new Rig.Key(end,false));
+        for(int i=0;i<=2;i++){
+            PlaneProjection p=lens.surface(i*500,"image",true,false);
+            near((float)p.focal,1000*(1<<i));
+            near((float)p.center.z,1000);
+            near(Rig.project("zoom-keys",i*.5f,"image",2,1,true),1<<i);
+        }
+
+        // Check the entire clipped ordering against independent ray-plane
+        // intersections. Multiple crossing planes need more than two passes.
+        for(boolean ortho:new boolean[]{false,true}) {
+            List<DepthScene.Part> input=new ArrayList<>(),parts=new ArrayList<>();
+            List<PlaneProjection> poses=new ArrayList<>();
+            for(float[] data:new float[][]{{0,0,0,0,45,0},{0,0,0,0,-45,0},
+                    {0,0,0,45,0,0},{0,0,.05f,0,0,0},{0,0,.05f,0,0,0}}) {
+                PlaneProjection p=new PlaneProjection(ScenePose.from(data),ScenePose.from(KeySync.DEFAULT_CAMERA));
+                poses.add(p);
+                input.add(new DepthScene.Part(null,DepthScene.depth(p,1,1,ortho),
+                    new double[]{-180,-320,180,-320,180,320,-180,320}));
+            }
+            DepthScene.split(input,parts);
+            for(double y=-120.41;y<128;y+=7)for(double x=-149.23;x<152;x+=7){
+                int seen=0,mask=0,prior=-1;
+                double last=Double.MAX_VALUE;
+                for(DepthScene.Part part:parts){
+                    boolean inside=true;
+                    for(int k=0;k<part.area.length;k+=2) {
+                        int n=(k+2)%part.area.length;
+                        if((part.area[n]-part.area[k])*(y-part.area[k+1]) <
+                            (part.area[n+1]-part.area[k+1])*(x-part.area[k])){inside=false;break;}
+                    }
+                    if(!inside)continue;
+                    int idx=0;
+                    while(input.get(idx).q!=part.q)idx++;
+                    ok((mask & (1<<idx))==0);
+                    mask|=1<<idx;seen++;
+                    double delta=idx==0?-x:idx==1?x:idx==2?-y:0;
+                    double distance=idx>=3?1010:(ortho?1000+delta:1000/(1-delta/1000));
+                    ok(distance<last||distance==last&&idx>prior);
+                    last=distance;prior=idx;
+                }
+                ok(seen==poses.size());
+            }
+        }
+
         // DetailPass high-res decode & zero-halo edge invariants
         ok(DetailPass.decodeCeiling(1600) >= 1920);
         ok(DetailPass.decodeCeiling(2160) >= 3840);

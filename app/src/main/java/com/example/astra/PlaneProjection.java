@@ -8,10 +8,16 @@ final class PlaneProjection {
     final ScenePose.Point center;
     final ScenePose.Point right;
     final ScenePose.Point down;
+    final double focal;
     final boolean back;
     final boolean edgeOn;
 
     PlaneProjection(ScenePose plane, ScenePose camera) {
+        this(plane,camera,1);
+    }
+
+    PlaneProjection(ScenePose plane, ScenePose camera,double zoom) {
+        focal=ScenePose.FOCAL_LENGTH*zoom;
         center = camera.local(plane.origin);
         ScenePose.Point towardsCamera = camera.origin.minus(plane.origin);
         double facing = plane.forward.dot(towardsCamera);

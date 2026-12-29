@@ -48,7 +48,27 @@ try:
     for label in ('+ Key','Timeline','X','Y','Z','Cancel','Apply'):
         assert has(move,label),label
     assert has(move,'Position') and not has(move,'Crop')
-    cam=both_directions(click(move,'Cancel','first-close'),'camera')
+    # A lateral scrub edits a real camera key. Undo must restore a clean
+    # timeline, including the canvas indicator and the reset lens.
+    lens=click(move,'Lens','lens')
+    dial=next(n for n in lens if n.get("content-desc")=="Zoom")
+    x,y,r,b=map(int,re.findall(r'\d+',dial.get('bounds')))
+    assert any(n.get('text','').endswith('1.000×') for n in lens)
+    shell('input','swipe',str(x+(r-x)//3),str((y+b)//2),str(x+(r-x)//2),str((y+b)//2),'600')
+    zoomed=inspect('scrub-lens')
+    assert has(zoomed,'− Key')
+    scale=next(n.get('text') for n in zoomed if n.get('text','').startswith('Zoom '))
+    assert '1.000×' not in scale
+    applied=click(zoomed,'Apply','lens-applied')
+    diamond(applied,True)
+    moved=click(applied,'Move','check-lens')
+    assert has(click(moved,'Lens','lens-value'),scale)
+    reopened=inspect('lens-saved')
+    unchanged=click(reopened,'Cancel','close-lens')
+    restored=click(unchanged,'Undo','undo-lens')
+    diamond(restored,False)
+    print('Camera lens dial, save, reselect and undo passed',flush=True)
+    cam=both_directions(restored,'camera')
     trim=click(cam,'Trim','camera-trim')
     assert has(trim,'Split')
     cam=click(trim,'Cancel','camera-trim-cancel')

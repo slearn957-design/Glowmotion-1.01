@@ -12,7 +12,8 @@ import org.json.*;
  */
 public final class Rig {
     // Older projects supply six components. Missing orbit and pivot values are zero.
-    static final int AXES=11;
+    // Lens stored in stops. Old projects default to zero stops (1x).
+    static final int LENS=11, AXES=12;
     static final class Key {
         final float[] p;
         final boolean jump;
@@ -437,7 +438,9 @@ public final class Rig {
         ScenePose object=ScenePose.from((track==null?tracks[2]:track).pose(t));
         Track parent=parentAt(t,type);
         if((enabled || view!=null) && !parent.isEmpty()) object=ScenePose.from(parent.pose(t)).child(object);
-        return new PlaneProjection(object,camera);
+        Layer shot=enabled && view==null?cameraAt(t):null;
+        double stops=shot==null?0:shot.track.at(t,LENS);
+        return new PlaneProjection(object,camera,Math.pow(2,Math.max(-4,Math.min(4,stops))));
     }
 
     private static float project(String id, float time, String type, int axis, float base,
@@ -476,7 +479,7 @@ public final class Rig {
                 return (float) (axis == 0 ? center.x : center.y);
             }
             if (center.z < ScenePose.NEAR) return axis == 0 ? 1000000f : axis == 2 ? .1f : 0;
-            if (axis == 2) return (float) Math.min(10, Math.max(.1, base * ScenePose.FOCAL_LENGTH / center.z));
+            if (axis == 2) return (float) Math.min(10, Math.max(.1, base * projection.focal / center.z));
             return base + (float) (axis == 0 ? center.x : center.y);
         }
     }

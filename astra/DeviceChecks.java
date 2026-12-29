@@ -54,8 +54,26 @@ public class DeviceChecks {
         if(!"LUT:Tokyo Neon".equals(call(adjustments.get(0),"getAppliedFilter"))||
            !"LUT:Blue Ice".equals(call(adjustments.get(1),"getAppliedFilter")))throw new AssertionError("Cross-row write");
         call(adjustments.get(1),"setFilterIntensity",37f);
-        call(adjustments.get(1),"setStartSecs",1f);
-        call(adjustments.get(1),"setDurationSecs",2f);
+        String id=(String)call(adjustments.get(1),"getId");
+        float oldStart=(float)call(adjustments.get(1),"getStartSecs");
+        Method trim=api.getMethod("trim",editor,String.class,int.class,int.class);
+        if(!(boolean)trim.invoke(null,e,id,1000,3000))throw new AssertionError("Filter trim");
+        if((boolean)trim.invoke(null,e,id,2000,2000))throw new AssertionError("Empty trim");
+        call(e,"performUndo");
+        close((float)call(((List<?>)call(e,"getAdjustmentClips")).get(1),"getStartSecs"),oldStart);
+        call(e,"performRedo");
+        adjustments=(List<?>)call(e,"getAdjustmentClips");
+        close((float)call(adjustments.get(1),"getStartSecs"),1f);
+        close((float)call(adjustments.get(1),"getDurationSecs"),2f);
+        if(!(boolean)call(e,"deleteClipById",id))throw new AssertionError("Filter delete");
+        List<?> afterDelete=(List<?>)call(e,"getAdjustmentClips");
+        if(afterDelete.size()!=1||!"LUT:Tokyo Neon".equals(call(afterDelete.get(0),"getAppliedFilter")))
+            throw new AssertionError("Filter deletion touched wrong owner");
+        call(e,"performUndo");
+        adjustments=(List<?>)call(e,"getAdjustmentClips");
+        if(adjustments.size()!=2||!id.equals(call(adjustments.get(1),"getId")))throw new AssertionError("Restore filter");
+        close((float)call(adjustments.get(1),"getFilterIntensity"),37f);
+        System.out.println("Filter trim, undo/redo, delete and restore passed");
         List<Object> originals=new ArrayList<>((List<?>)call(e,"getMainClips"));
         originals.addAll(adjustments);
         Class<?> pm=Class.forName("com.example.utils.ProjectPersistenceManager");

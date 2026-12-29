@@ -128,12 +128,12 @@ try:
     editor=inspect("editor")
     # Pixel 6 emulator on API 35 reports 4 uint32s then RGBA8888 pixels.
     # Verify the actual editor and empty preview, avoiding controls and text.
-    if os.environ.get("ASTRA_SUITE") in ("camera","photo"):
+    if os.environ.get("ASTRA_SUITE") in ("camera","photo","rows"):
         import struct
         shot=adb("exec-out","screencap")
         w,h,fmt,_=struct.unpack_from("<4I",shot)
         assert len(shot)==16+w*h*4 and fmt in (1,2,5),(w,h,fmt,len(shot))
-        tone=0 if os.environ["ASTRA_SUITE"]=="camera" else 255
+        tone=0 if os.environ["ASTRA_SUITE"] in ("camera","rows") else 255
         for x in (w//32,w//3):
             ix=16+4*(w*(3*h//10)+x)
             rgb=list(shot[ix:ix+3])

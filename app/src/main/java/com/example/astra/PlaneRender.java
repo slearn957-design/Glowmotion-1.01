@@ -27,7 +27,7 @@ public final class PlaneRender {
 
     // Keep the flat B44 canvas path for projects without a camera or tilted media.
     static boolean needed(PlaneProjection p,boolean ortho) {
-        return ortho || p.back || p.edgeOn || p.center.z < ScenePose.NEAR
+        return ortho || p.focal!=ScenePose.FOCAL_LENGTH || p.back || p.edgeOn || p.center.z < ScenePose.NEAR
             || Math.abs(p.right.z)>1e-7 || Math.abs(p.down.z)>1e-7
             || Math.abs(p.right.y)>1e-7 || p.right.x<0 || p.down.y<0;
     }
@@ -77,7 +77,7 @@ public final class PlaneRender {
             target.clipRect(0,0,0,0);
             return;
         }
-        float[] h=p.matrix(ortho?1:ScenePose.FOCAL_LENGTH,sx,sy);
+        float[] h=p.matrix(ortho?1:p.focal,sx,sy);
         if(ortho) {h[6]=0;h[7]=0;h[8]=1;}
         // Input pixels are already in output units. Normalize them before the
         // homogeneous divide. Keep the viewport origin independent of output size.
@@ -155,10 +155,12 @@ public final class PlaneRender {
         }
     }
 
-    private static double depth(Rig r,int t,String id,String kind,boolean enabled,boolean editing) {
+    static boolean backdrop(Rig r,int t,String id,String kind) {
         Rig.Track keys=r.planes.get(id);
-        if("main".equals(kind) && (keys==null || keys.isEmpty()) && r.parentAt(t,id).isEmpty())
-            return Double.POSITIVE_INFINITY;
+        return "main".equals(kind) && (keys==null || keys.isEmpty()) && r.parentAt(t,id).isEmpty();
+    }
+    private static double depth(Rig r,int t,String id,String kind,boolean enabled,boolean editing) {
+        if(backdrop(r,t,id,kind))return Double.POSITIVE_INFINITY;
         return r.surface(t,id,enabled,editing).center.z;
     }
     public static List<?> order(List<?> rows,String project,float seconds,boolean enabled,boolean editing) {

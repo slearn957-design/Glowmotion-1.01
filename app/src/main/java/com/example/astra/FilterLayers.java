@@ -18,6 +18,9 @@ public final class FilterLayers {
     public interface Clip extends Grade {
         String getId();
         boolean isHidden();
+        String getName();
+        void setStartSecs(float seconds);
+        void setDurationSecs(float seconds);
         Object astraGrade();
         Clip astraCopyGrade(String id,float strength,Object params);
     }
@@ -50,6 +53,32 @@ public final class FilterLayers {
     }
     private static boolean same(Clip a,Clip b) {
         return a!=null&&b!=null&&a.getTrackType().equals(b.getTrackType())&&a.getId().equals(b.getId());
+    }
+    static boolean isFilter(Clip c) {
+        return c!=null && "adjustment".equals(c.getTrackType()) && c.getName()!=null
+            && c.getName().startsWith("Filter");
+    }
+    // Use a new clip rather than mutating an object held by the undo stack.
+    // An adjustment has no source offset. Only its project time changes.
+    public static boolean trim(Editor e,String id,int start,int end) {
+        Clip selected=e.astraOwner();
+        if(!isFilter(selected)||!selected.getId().equals(id)||start<0||end-start<Rig.MIN_DURATION_MS||
+            end>Rig.ms(((Shots.State)e).getTotalProjectDuration()))return false;
+        List<Clip> result=new ArrayList<>(e.getAdjustmentClips());
+        for(int i=0;i<result.size();i++) {
+            Clip old=result.get(i);
+            if(!same(old,selected))continue;
+            if(Rig.ms(old.getStartSecs())==start && Rig.ms(old.getStartSecs()+old.getDurationSecs())==end)return true;
+            Clip next=old.astraCopyGrade(old.getAppliedFilter(),old.getFilterIntensity(),old.astraGrade());
+            next.setStartSecs(start/1000f);next.setDurationSecs((end-start)/1000f);
+            result.set(i,next);
+            e.clearToolSession();
+            ((Shots.State)e).saveHistorySnapshot("Trim filter");
+            e.setAdjustmentClips(result);
+            ((Shots.State)e).astraRefresh();
+            return true;
+        }
+        return false;
     }
     public static String look(Editor e) {
         Clip c=e.astraOwner();

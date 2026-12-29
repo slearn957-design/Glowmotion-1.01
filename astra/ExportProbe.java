@@ -220,6 +220,30 @@ public class ExportProbe {
         read.invoke(load.invoke(null,project),data);
         export(reversed?"reverse.mp4":"cross.mp4",true);
     }
+    // Two surfaces meeting at the middle of the canvas. Neither a zIndex
+    // nor a single centre-depth sort can produce both halves of these frames.
+    static void sliced()throws Exception{
+        layers.clear();keys.clear();order.clear();source=null;
+        duration=2f;fps=30;
+        photo("base",card(w,h,0xff1660fb),"main",0,duration,0,0,1);
+        Bitmap red=card(280,280,0xfff02718);
+        Paint cut=new Paint();cut.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+        new Canvas(red).drawRect(65,90,215,120,cut);
+        photo("rotating",red,"overlay",0,duration,0,0,1);
+        org.json.JSONArray cam=new org.json.JSONArray().put(
+            new org.json.JSONArray().put(0).put(true).put(0).put(0).put(-5).put(0).put(0).put(0));
+        org.json.JSONArray data=new org.json.JSONArray().put(new org.json.JSONArray().put(true)
+            .put(new org.json.JSONArray().put(true).put(1).put(0).put(2000).put(100).put(cam).put(new org.json.JSONArray())));
+        data.put(new org.json.JSONArray().put("base").put(0).put(false).put(0).put(0).put(0).put(0).put(0).put(0));
+        for(int[] r:new int[][]{{0,0,45},{500,0,-45},{1000,45,0},{1500,-45,0}}){
+            data.put(new org.json.JSONArray().put("rotating").put(r[0]).put(true).put(0).put(0).put(0).put(r[1]).put(r[2]).put(0));
+        }
+        Class<?> cls=Class.forName("com.example.astra.Rig");
+        Method load=cls.getDeclaredMethod("load",String.class);load.setAccessible(true);
+        Method read=cls.getDeclaredMethod("read",org.json.JSONArray.class);read.setAccessible(true);
+        read.invoke(load.invoke(null,project),data);
+        export("sliced.mp4",true);
+    }
     static void grade()throws Exception{
         layers.clear();keys.clear();order.clear();source=null;
         duration=2.5f;fps=30;
@@ -258,7 +282,7 @@ public class ExportProbe {
         if(frames!=120)throw new AssertionError("Expected 120 frames, received "+frames);
         System.out.println("Android MediaExtractor verified 120 samples and all 120 timestamps.");
         perspective();
-        crossing(false);crossing(true);grade();
+        crossing(false);crossing(true);grade();sliced();
     }
     public static void main(String[] argv){
         try{run();System.exit(0);}catch(Throwable e){e.printStackTrace();System.exit(1);}

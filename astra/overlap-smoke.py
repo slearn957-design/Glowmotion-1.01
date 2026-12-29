@@ -80,6 +80,19 @@ def exact(nodes,value):
     result=inspect('exact-'+str(value))
     assert has(result,'%.2f'%value),value
     return result
+def turn(nodes,yaw):
+    panel=click(nodes,'3D Move','object-panel')
+    tap(panel,'^Position.*Rotation$')
+    controls=inspect('object-axes')
+    boxYaw=next(n for n in controls if n.get('content-desc')=='Yaw')
+    tap([boxYaw],'^Yaw$')
+    shell('input','keyevent','123')
+    for _ in boxYaw.get('text'):shell('input','keyevent','67')
+    shell('input','text',str(yaw))
+    preview=inspect('angle')
+    assert any(n.get('text')==str(yaw) for n in preview)
+    tap(preview,'^Apply$')
+    return inspect('angle-saved')
 def center(expect,label):
     pixels=frame()
     sample=[pixels(W//2+dx,mid+dy) for dx,dy in ((0,0),(6,0),(-6,0),(0,6),(0,-6))]
@@ -123,8 +136,32 @@ try:
         result=click(second,'Apply','applied')
         mid=canvasMid
         center(red,'saved')
-        away('saved-unselected')
+        unselected=away('saved-unselected')
         center(red,'unselected')
         print("Signed editor two PIP photos and live Z gesture passed",flush=True)
+        # Re-select the large foreground photo in the canvas. A second pass
+        # verifies an actual intersection in the hardware-rendered editor.
+        shell('input','tap',str(W//2),str(mid))
+        selected=inspect('reselected')
+        if not has(selected,'Move') or not has(selected,'Trim Overlay Start'):
+            raise AssertionError('Unable to reselect PIP from the canvas')
+        moved=click(selected,'Move','move-saved')
+        assert has(moved,'3.27'),'Tap selected the occluded photo'
+        moved=exact(moved,15)
+        mid=moveMid
+        angle=turn(moved,45)
+        pixels=frame()
+        spread=[x for x in range(int(.40*W),int(.60*W)) if blue(pixels(x,mid)) or red(pixels(x,mid))]
+        assert len(spread)>=12
+        diff=max(3,(spread[-1]-spread[0])//5)
+        left,right=pixels(W//2-diff,mid),pixels(W//2+diff,mid)
+        print('Live tilted overlap left and right',left,right,flush=True)
+        assert blue(left) and red(right),(left,right)
+        saved=click(angle,'Apply','angle-final')
+        tap(saved,'^Fullscreen Toggle Button$')
+        fullscreen=inspect('full')
+        pixels=frame()
+        assert blue(pixels(W//2-diff,H//2)) and red(pixels(W//2+diff,H//2))
+        print('Real Move and fullscreen show opposite sides of two intersecting PIPs',flush=True)
 finally:
     shell('am','force-stop',pkg)

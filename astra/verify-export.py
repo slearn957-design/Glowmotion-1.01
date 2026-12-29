@@ -78,3 +78,17 @@ for k in range(1,4):
 for i in range(75):
     assert distance(rgb(i,180,320),samples[i//15])<7,(i,rgb(i,180,320))
 print("75 encoded frames of independent, stacked and trimmed adjustment tints passed.")
+
+raw=subprocess.check_output([decoder,"-v","error","-i","smoke/sliced.mp4","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgb24","-"])
+assert len(raw)==60*640*360*3,len(raw)
+for i in range(60):
+    axis=i//15
+    # With positive pitch the downward basis turns toward the camera.
+    a,b=((142,320),(218,320)) if axis<2 else ((180,256),(180,384))
+    if axis%2:a,b=b,a
+    behind,front=rgb(i,*a),rgb(i,*b)
+    assert behind[2]>170 and behind[0]<80 and front[0]>170 and front[2]<80,(i,behind,front)
+    if axis<2:
+        hole=rgb(i,b[0],285)
+        assert hole[2]>160 and hole[0]<95,(i,hole)
+print("60 MP4 frames with near and far halves, reverse tilt, pitch, and transparent holes passed.")

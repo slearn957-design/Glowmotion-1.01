@@ -20,6 +20,7 @@ with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2]) as b
             expected=class_names(before)
             if path=='classes4.dex':
                 expected.add(b'Lcom/example/ui/screens/AstraPlaneDraw;')
+                expected.add(b'Lcom/example/ui/screens/AstraPass;')
                 assert b'Lcom/example/astra/PlaneRender;' in class_names(built.read('classes11.dex'))
                 assert b'astraBegin' in built.read('classes6.dex')
                 assert b'projectPreview' in after
