@@ -137,6 +137,19 @@ public class PortraitCheck extends Instrumentation {
             BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;
             BitmapFactory.decodeFile(saved.getPath(),opt);
             if(opt.outWidth<=0||opt.outHeight<=0)continue;
+            // Bound the decoded source budget on the emulator before timeline import.
+            final int maxEdge=2100;
+            if(Math.max(opt.outWidth,opt.outHeight)>maxEdge){
+                Bitmap decoded=ImageDecoder.decodeBitmap(ImageDecoder.createSource(saved),(dec,info,src)->{
+                    int x=info.getSize().getWidth(), y=info.getSize().getHeight();
+                    float ratio=(float)maxEdge/Math.max(x,y);
+                    dec.setTargetSize(Math.round(x*ratio),Math.round(y*ratio));
+                    dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                });
+                saved=new File(root,"import-"+item);
+                try(FileOutputStream stream=new FileOutputStream(saved)){decoded.compress(Bitmap.CompressFormat.JPEG,97,stream);}
+                opt.outWidth=decoded.getWidth();opt.outHeight=decoded.getHeight();decoded.recycle();
+            }
             ratios.put(name,(float)opt.outWidth/opt.outHeight);
             photos.put(name,Uri.fromFile(saved));
             report(name+" "+opt.outWidth+" x "+opt.outHeight);

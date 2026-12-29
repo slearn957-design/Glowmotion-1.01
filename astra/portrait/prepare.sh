@@ -9,7 +9,7 @@ echo "04cd58aefcb84e79a72c7ccfe8d17923fe25056d7343d100156c104ed8ddd6f7  out/targ
 "$bt/apksigner" verify --print-certs out/target.apk | grep -i 'certificate SHA-256'
 python3 astra/portrait/assets.py
 javac --release 11 -cp "$lib" -d out/classes astra/portrait/PortraitCheck.java
-"$bt/d8" --min-api 35 --lib "$lib" --output out out/classes/*.class
+"$bt/d8" --min-api 35 --lib "$lib" --output out out/classes/com/example/portraitcheck/*.class
 "$bt/aapt2" link -I "$lib" --manifest astra/portrait/AndroidManifest.xml -A out/assets -o out/test.apk
 (cd out; zip -0q test.apk classes.dex)
 # Instrumentation requires one matching signer for both local test copies.
