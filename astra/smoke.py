@@ -55,8 +55,18 @@ def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     print(adb("push",source,path))
     shell("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+path)
     time.sleep(2)
-    tap(editor,'^Add Media$|^Add Video$')
-    tap(inspect("sheet"),"^Photo / Image$" if photo else "^Primary Video$")
+    menu="^Photo / Image$" if photo else "^Primary Video$"
+    nodes=editor
+    for retry in range(4):
+        # The launcher watchdog can absorb a tap before the media sheet opens.
+        # Only repeat if the editor is still presenting its original Add action.
+        if any(n.get("package")==pkg and any(re.search("^Add Media$|^Add Video$",n.get(k,""),re.I)
+                   for k in ("text","content-desc")) for n in nodes):
+            tap(nodes,"^Add Media$|^Add Video$")
+        nodes=inspect("sheet" if retry==0 else "sheet-retry-"+str(retry))
+        if any(any(re.search(menu,n.get(k,""),re.I) for k in ("text","content-desc")) for n in nodes):
+            break
+    tap(nodes,menu)
     for attempt in range(5):
         picker=inspect("picker" if attempt==0 else "picker-retry-"+str(attempt))
         if any(title in str(n.attrib) or "documentsui" in n.get("package","") for n in picker):
