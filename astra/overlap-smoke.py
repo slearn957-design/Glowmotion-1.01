@@ -1,0 +1,97 @@
+"""Exercise the real picker, two PIP tracks and Move on a disposable API 35 phone."""
+import os,re,struct,time,subprocess,tempfile,pathlib
+os.environ["ASTRA_CAPTURE_DIR"]="overlap"
+from smoke import adb,shell,inspect,tap,editor,pkg,out,load_clip,depth_slider
+
+W,H=map(int,re.findall(r'\d+',shell('wm','size'))[-2:])
+def has(nodes,label):
+    return any(label in (n.get('text'),n.get('content-desc')) for n in nodes)
+def click(nodes,label,step):
+    tap(nodes,'^'+re.escape(label)+'$')
+    return inspect(step)
+def away(step):
+    shell("input","tap",str(W//18),str(H//4))
+    return inspect(step)
+def box(n):
+    return list(map(int,re.findall(r'\d+',n.get('bounds'))))
+def add(nodes,name,src):
+    dest='/sdcard/Download/'+name+'.png'
+    adb("push",str(src),dest)
+    shell("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+dest)
+    time.sleep(1)
+    picker=click(nodes,'Add Overlay (PIP) Clip','chooser-'+name)
+    if not any(name in str(n.attrib) for n in picker):
+        tap(picker,'Show roots|Open navigation drawer|Show storage')
+        tap(inspect('roots-'+name),'Downloads')
+        picker=inspect('files-'+name)
+    tap(picker,'^'+name)
+    time.sleep(3)
+    nodes=inspect('import-'+name)
+    assert has(nodes,'Move'),'PIP not selected'
+    return click(nodes,'Move','move-'+name)
+
+def frame():
+    raw=adb("exec-out","screencap")
+    w,h,fmt,_=struct.unpack_from("<4I",raw)
+    assert (w,h)==(W,H) and fmt in (1,2,5)
+    def rgb(x,y):
+        off=16+4*(w*y+x)
+        p=raw[off:off+3]
+        return tuple(p[::-1] if fmt==5 else p)
+    return rgb
+def blue(p):
+    return p[2]>170 and p[0]<80 and p[1]<150
+def red(p):
+    return p[0]>160 and p[1]<110 and p[2]<110
+
+def rail(nodes):
+    x,y,r,b=box(depth_slider(nodes)[0])
+    return x,r,(b+y)//2
+def absolute(nodes,pos,label):
+    x,r,y=rail(nodes)
+    shell("input","tap",str(max(x+1,min(r-1,round(x+(r-x)*pos)))),str(y))
+    return inspect(label)
+def center(expect,label):
+    pixels=frame()
+    sample=[pixels(W//2+dx,mid+dy) for dx,dy in ((0,0),(6,0),(-6,0),(0,6),(0,-6))]
+    print(label,'five central pixels',sample,flush=True)
+    assert all(expect(p) for p in sample),(label,sample)
+
+try:
+    with tempfile.TemporaryDirectory() as temp:
+        paths={}
+        for name in ["main","near","far"]:
+            paths[name]=pathlib.Path(temp)/(name+".png")
+            adb("pull","/data/local/tmp/glowtest/"+name+".png",str(paths[name]))
+        load_clip(str(paths["main"]),"BlackBackdrop")
+        allrows=away("layers")
+        click(allrows,'Camera','camera')
+        first=add(away('add-blue'),'BlueSquare',paths['far'])
+        first=absolute(first,1,'blue-at-15')
+        assert has(first,'15.00')
+        normal=click(first,'Apply','fixed')
+        pixel=frame()
+        column=[y for y in range(H//9,round(H*.55)) if blue(pixel(W//2,y))]
+        assert len(column)>12,('blue missing',len(column))
+        mid=(column[0]+column[-1])//2
+        center(blue,'fixed row alone')
+        second=add(away('add-red'),'RedSquare',paths['near'])
+        center(red,'new row at zero')
+        second=absolute(second,.51,'positive')
+        center(red,'positive')
+        x,r,y=rail(second)
+        drag=subprocess.Popen(["adb","shell","input","swipe",str(r-2),str(y),str(x+2),str(y),"2100"])
+        time.sleep(1.1)
+        center(red,'during gesture')
+        assert drag.wait(timeout=8)==0
+        second=inspect("nearest")
+        assert has(second,'-4.50') or has(second,'−4.50')
+        center(red,'nearest')
+        for pos in (.2,.4):
+            second=absolute(second,pos,'back-'+str(pos))
+            center(red,'reversing')
+        result=click(second,'Apply','applied')
+        center(red,'saved')
+        print("Signed editor two PIP photos and live Z gesture passed",flush=True)
+finally:
+    shell('am','force-stop',pkg)

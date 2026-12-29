@@ -42,11 +42,14 @@ try:
     assert shell("getprop","ro.kernel.qemu")=="1" or shell("getprop","ro.boot.qemu")=="1"
     assert not any(n.get("content-desc")=="Theme Studio" for n in editor)
     for i in range(12):
+        if i:
+            button(selected,"Add Media")
+            sheet=inspect("picker-"+str(i))
+            button(sheet,"3D layers")
+            editor=inspect("choose-"+str(i))
         button(editor,"Null")
         selected=inspect("null-"+str(i+1))
         assert any(n.get("text")=="Move" for n in selected)
-        shell("input","tap","215","460")
-        editor=inspect("unselected-"+str(i+1))
-    check(editor)
+    check(selected)
 finally:
     shell("am","force-stop",pkg)

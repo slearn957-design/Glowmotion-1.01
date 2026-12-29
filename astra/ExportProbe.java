@@ -194,6 +194,44 @@ public class ExportProbe {
         export("planes.mp4",true);
         previewChecks();
     }
+    static void crossing(boolean reversed)throws Exception{
+        layers.clear();keys.clear();order.clear();source=null;
+        duration=3f;fps=30;
+        photo("black",card(w,h,Color.BLACK),"main",0,duration,0,0,1);
+        photo("fixed",card(240,240,0xff1660fb),"overlay",0,duration,0,0,1);
+        Bitmap moving=card(240,240,0xfff02718);
+        // An alpha window to the right of the centre must still show the far card.
+        Canvas ink=new Canvas(moving);
+        Paint clear=new Paint();clear.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+        ink.drawRect(135,103,147,137,clear);
+        photo("moving",moving,"overlay",0,duration,0,0,1);
+        if(reversed)Collections.swap(order,0,1);
+        org.json.JSONArray camera=new org.json.JSONArray().put(
+            new org.json.JSONArray().put(0).put(true).put(0).put(0).put(-5).put(0).put(0).put(0));
+        org.json.JSONArray data=new org.json.JSONArray().put(new org.json.JSONArray().put(true)
+            .put(new org.json.JSONArray().put(true).put(1).put(0).put(3000).put(100).put(camera).put(new org.json.JSONArray())));
+        data.put(new org.json.JSONArray().put("fixed").put(0).put(false).put(0).put(0).put(15).put(0).put(0).put(0));
+        float[] zs={16,5.44f,-4.5f,-.68f,3.27f,16};
+        for(int i=0;i<zs.length;i++)data.put(new org.json.JSONArray().put("moving").put(i*500)
+            .put(true).put(0).put(0).put(zs[i]).put(0).put(0).put(0));
+        Class<?> cls=Class.forName("com.example.astra.Rig");
+        Method load=cls.getDeclaredMethod("load",String.class);load.setAccessible(true);
+        Method read=cls.getDeclaredMethod("read",org.json.JSONArray.class);read.setAccessible(true);
+        read.invoke(load.invoke(null,project),data);
+        export(reversed?"reverse.mp4":"cross.mp4",true);
+    }
+    static void grade()throws Exception{
+        layers.clear();keys.clear();order.clear();source=null;
+        duration=2.5f;fps=30;
+        photo("neutral",card(w,h,0xff808080),"main",0,duration,0,0,1);
+        for(int i=0;i<2;i++){
+            String id="grade"+i;
+            layers.add(defaults("LayerExportSpec",1,"adjustment",2,id,3,null,4,"Adjustment",5,.5f+.5f*i,6,1f,
+                28,i==0?"LUT:Blue Ice":"LUT:Sunset",29,100f,52,true));
+            order.add(0,"clip:"+id);
+        }
+        export("grade.mp4",false);
+    }
     static void run()throws Exception{
         init();
         photo("main",card(w,h,Color.BLACK),"main",0,1,0,0,1);
@@ -220,6 +258,7 @@ public class ExportProbe {
         if(frames!=120)throw new AssertionError("Expected 120 frames, received "+frames);
         System.out.println("Android MediaExtractor verified 120 samples and all 120 timestamps.");
         perspective();
+        crossing(false);crossing(true);grade();
     }
     public static void main(String[] argv){
         try{run();System.exit(0);}catch(Throwable e){e.printStackTrace();System.exit(1);}

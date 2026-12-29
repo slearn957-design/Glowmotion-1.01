@@ -41,7 +41,4 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: |
-            bash astra/check-device.sh export
-            bash astra/check-device.sh rows
-            bash astra/check-device.sh photo
+          script: bash astra/verify-android.sh export overlap rows photo

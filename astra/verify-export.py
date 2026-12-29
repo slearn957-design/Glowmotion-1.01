@@ -52,3 +52,29 @@ assert abs(front[0]-back[0])<4
 for i in (6,81):
     assert rgb(i,110,250)[1]>160 and rgb(i,250,250)[2]>160
 print("Verified Z=5 camera between Z=1 and Z=10 at 0, 180 and 360 degrees. Projective 60-degree tilt, edge-on, upright reverse and depth order passed.")
+
+# Two centred PIPs cross twice. Verify every frame, both normal and reversed
+# timeline order. Check the alpha window independently of the opaque centre.
+for clip in ("cross", "reverse"):
+    raw=subprocess.check_output([decoder,"-v","error","-i","smoke/"+clip+".mp4","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgb24","-"])
+    assert len(raw)==90*640*360*3,len(raw)
+    for i in range(90):
+        p=rgb(i,180,320)
+        nearer=i//15 in (1,2,3,4)
+        if nearer:assert p[0]>160 and p[2]<105,(clip,i,p)
+        else:assert p[2]>160 and p[0]<105,(clip,i,p)
+    visible=[x for x in range(184,220) if rgb(21,x,320)[2]>150 and rgb(21,x,320)[0]<110]
+    print(clip,"alpha opening",visible,flush=True)
+    assert len(visible)>=3,visible
+    print(clip,"90 frames, fixed Z=15, animated Z=16 to 5.44, -4.50, -.68, 3.27 and 16 passed.")
+raw=subprocess.check_output([decoder,"-v","error","-i","smoke/grade.mp4","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgb24","-"])
+assert len(raw)==75*640*360*3,len(raw)
+samples=[rgb(i,180,320) for i in (5,20,35,50,65)]
+print("Layer tints at baseline, first, both, second and after",samples,flush=True)
+def distance(a,b):return max(abs(x-y) for x,y in zip(a,b))
+assert distance(samples[0],samples[-1])<6
+for k in range(1,4):
+    assert all(distance(samples[k],p)>=7 for p in samples[:k]),samples
+for i in range(75):
+    assert distance(rgb(i,180,320),samples[i//15])<7,(i,rgb(i,180,320))
+print("75 encoded frames of independent, stacked and trimmed adjustment tints passed.")
