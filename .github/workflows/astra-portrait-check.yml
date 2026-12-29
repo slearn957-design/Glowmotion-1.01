@@ -1,0 +1,44 @@
+name: Astra B45 portrait export check
+on:
+  push:
+    branches: [astra-b45-portrait-test]
+permissions:
+  contents: read
+jobs:
+  portrait:
+    if: github.repository == 'slearn957-design/Glowmotion-1.01'
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools emulator build-tools;36.0.0 platforms;android-36'
+      - name: Prepare the release and public assets
+        run: bash astra/portrait/prepare.sh
+      - name: Enable Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: bash astra/portrait/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Android-portrait
+          path: result.cms
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
