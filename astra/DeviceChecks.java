@@ -12,11 +12,14 @@ public class DeviceChecks {
         if(!Float.isFinite(actual)||Math.abs(actual-expected)>.1f)throw new AssertionError(actual+" differs from "+expected);
     }
     static Object clip(boolean enabled)throws Exception{
+        return media("clip1","main",enabled);
+    }
+    static Object media(String id,String type,boolean enabled)throws Exception {
         Constructor<?> ctor=Arrays.stream(Class.forName("com.example.ui.screens.TimelineClip").getConstructors())
             .max(Comparator.comparingInt(Constructor::getParameterCount)).get();
         Class<?>[] types=ctor.getParameterTypes();Object[] args=new Object[types.length];
         for(int i=0;i<types.length;i++)if(types[i].isPrimitive())args[i]=Array.get(Array.newInstance(types[i],1),0);
-        args[0]="clip1";args[1]="src";args[2]="main";args[3]="sample";
+        args[0]=id;args[1]="src";args[2]=type;args[3]="sample";
         args[args.length-4]=-16;args[args.length-3]=-1;args[args.length-2]=-1;
         Object clip=ctor.newInstance(args);
         call(clip,"setAiCutoutEnabled",enabled);return clip;
@@ -226,6 +229,37 @@ public class DeviceChecks {
         close((float)projection.invoke(null,eyeId,1f,"near",2,1f,true),1.25f);
         close((float)projection.invoke(null,eyeId,1f,"far",0,0f,true),1000000);
         close((float)projection.invoke(null,eyeId,2f,"far",2,1f,true),1);
+        Object scene=s.getClass().getConstructor().newInstance();
+        String depthProject="scene-pair";
+        call(scene,"setProjectId",depthProject);
+        Object testRig=load.invoke(null,depthProject);
+        add.invoke(testRig,true,0,3000);
+        call(scene,"setHasNullLayer",true);
+        Map front=(Map)plane.invoke(testRig,"a"), moving=(Map)plane.invoke(testRig,"b");
+        front.put(0,key.newInstance(new float[]{0,0,15},false));
+        for(boolean primary:new boolean[]{false,true}) {
+            Object a=media("a",primary?"main":"overlay",false);
+            Object b=media("b","overlay",false);
+            for(Object item:new Object[]{a,b})call(item,"setDurationSecs",4f);
+            call(scene,"setMainClips",primary?Collections.singletonList(a):Collections.emptyList());
+            for(boolean reversed:new boolean[]{false,true}) {
+                call(scene,"setOverlayClips",primary?Collections.singletonList(b):
+                    (reversed?Arrays.asList(b,a):Arrays.asList(a,b)));
+                call(scene,"setLayerOrder",reversed?Arrays.asList("clip:b","clip:a"):Arrays.asList("clip:a","clip:b"));
+                call(scene,"setHasCustomPerLayerOrder",true);
+                for(String activeOwner:new String[]{"a","b"}) {
+                    call(scene,"setSelectedTrackType",primary&&"a".equals(activeOwner)?"main":"overlay");
+                    call(scene,"setSelectedClipId",activeOwner);
+                    for(float z:new float[]{16,5.44f,-4.50f,-.68f,3.27f,18,0}) {
+                        moving.put(0,key.newInstance(new float[]{0,0,z},false));
+                        List<?> draw=(List<?>)call(scene,"astraDrawTokens");
+                        int ai=draw.indexOf("clip:a"),bi=draw.indexOf("clip:b");
+                        if(ai<0||bi<0||(bi<ai)!=(z<15))throw new AssertionError("Z="+z+" "+draw);
+                    }
+                }
+            }
+        }
+        System.out.println("56 draws: main/PIP and PIP/PIP, both track orders and selections, reversed Z");
         System.out.println("Signed Android camera Z=5 turns past Z=1 and Z=10 at 0°, 180° and 360°.");
 
     }

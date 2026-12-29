@@ -130,12 +130,12 @@ public class LayerChecks {
             ScenePose.from(new float[]{0,0,-6,0,0,0}),straight);
         ok(hidden.visibleSource(200,100).isEmpty());
 
-        Rig.Track orbit=new Rig.Track();
-        orbit.put(0,new Rig.Key(new float[]{60,-120,-3,0,0,0,0,0,60,-120,2},false));
-        orbit.put(4000,new Rig.Key(new float[]{60,-120,-3,0,0,0,0,360,60,-120,2},false));
+        Rig.Track turntable=new Rig.Track();
+        turntable.put(0,new Rig.Key(new float[]{60,-120,-3,0,0,0,0,0,60,-120,2},false));
+        turntable.put(4000,new Rig.Key(new float[]{60,-120,-3,0,0,0,0,360,60,-120,2},false));
         ScenePose.Point target=new ScenePose.Point(60,-120,400);
         for(int ms=0;ms<=4000;ms+=10) {
-            ScenePose eye=ScenePose.camera(orbit.pose(ms));
+            ScenePose eye=ScenePose.camera(turntable.pose(ms));
             ScenePose.Point cameraPoint=eye.local(target);
             near((float)cameraPoint.x,0);
             near((float)cameraPoint.y,0);
