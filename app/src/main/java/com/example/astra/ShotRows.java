@@ -71,6 +71,57 @@ public final class ShotRows implements Function1<Context, View> {
         boolean dragging;
         long lastTapAt;
         int savedStart,savedEnd;
+        // The time origin is also the left clip boundary of the Compose host.
+        // A non-interactive drawable can straddle that edge without changing
+        // the measured track width, any touch target or the time coordinate.
+        final int[] local=new int[2],rootPos=new int[2];
+        final Rect visible=new Rect();
+        final android.graphics.drawable.Drawable first=new android.graphics.drawable.Drawable(){
+            @Override public void draw(Canvas c){
+                Rect bounds=getBounds();
+                drawKey(c,bounds.exactCenterX(),bounds.exactCenterY(),true);
+            }
+            @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+            @Override public void setAlpha(int a){}
+            @Override public void setColorFilter(ColorFilter f){}
+        };
+        View host;
+        int keyFill,keyEdge;
+        final ViewTreeObserver.OnPreDrawListener follow=this::updateFirst;
+        boolean updateFirst(){
+            boolean show=layer!=null && model!=null && layer.start==0 &&
+                    layer.track.containsKey(0) && isShown() && getLocalVisibleRect(visible) &&
+                    visible.left<=0 && visible.bottom>=getHeight()-7*d;
+            if(!show){clearFirst();return true;}
+            View root=getRootView();
+            int edge=Shots.background();
+            int fill=index==model.rig.selectedIndex && Shots.selected(model.editor) &&
+                Rig.ms(model.editor.getCurrentTimeSecs())==0 ? Shots.ink() :
+                (layer.camera?Shots.accent():Shots.blue());
+            if(host!=root){clearFirst();host=root;host.getOverlay().add(first);}
+            getLocationInWindow(local);root.getLocationInWindow(rootPos);
+            int cx=local[0]-rootPos[0],cy=local[1]-rootPos[1]+Math.round(getHeight()-9*d);
+            int radius=Math.round(8*d);
+            if(first.getBounds().centerX()!=cx || first.getBounds().centerY()!=cy ||
+                    fill!=keyFill || edge!=keyEdge) {
+                keyFill=fill;keyEdge=edge;
+                first.setBounds(cx-radius,cy-radius,cx+radius,cy+radius);
+                first.invalidateSelf();
+            }
+            return true;
+        };
+        void clearFirst(){
+            if(host!=null){host.getOverlay().remove(first);host=null;}
+        }
+        @Override protected void onAttachedToWindow(){
+            super.onAttachedToWindow();
+            getViewTreeObserver().addOnPreDrawListener(follow);
+        }
+        @Override protected void onDetachedFromWindow(){
+            getViewTreeObserver().removeOnPreDrawListener(follow);
+            clearFirst();
+            super.onDetachedFromWindow();
+        }
 
         Strip(Context c) {
             super(c);
@@ -105,11 +156,22 @@ public final class ShotRows implements Function1<Context, View> {
         }
 
         void diamond(Canvas canvas, float cx, float cy) {
-            float r = 3.2f * d;
+            float r = 3.75f * d;
             canvas.save();
             canvas.rotate(45, cx, cy);
             canvas.drawRect(cx - r, cy - r, cx + r, cy + r, p);
             canvas.restore();
+        }
+
+        void drawKey(Canvas canvas,float cx,float cy,boolean origin) {
+            int colour=origin?keyFill:p.getColor();
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(2.5f*d);
+            p.setColor(origin?keyEdge:Shots.background());
+            diamond(canvas,cx,cy);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(colour);
+            diamond(canvas,cx,cy);
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -150,9 +212,9 @@ public final class ShotRows implements Function1<Context, View> {
                 canvas.drawText(title,left,y+3*d,p);
                 int current = Rig.ms(model.editor.getCurrentTimeSecs());
                 for (int t : layer.track.keySet()) {
-                    if (!layer.active(t)) continue;
+                    if (!layer.active(t) || t==0) continue;
                     p.setColor(isSel && t == current ? Shots.ink() : tint);
-                    diamond(canvas, x(t), h - 5.5f * d);
+                    drawKey(canvas,x(t),h-7*d,false);
                 }
             }
         }

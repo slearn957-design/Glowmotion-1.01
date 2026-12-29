@@ -11,6 +11,7 @@ adb logcat -c
 rc=0
 adb shell 'CLASSPATH=/data/local/tmp/probe.jar:/data/local/tmp/astra.apk app_process / ExportProbe' || rc=$?
 adb pull /data/local/tmp/glowtest/timing.mp4 smoke/ || true
+adb pull /data/local/tmp/glowtest/planes.mp4 smoke/ || true
 adb logcat -d > "$tmp/log"
 if [ "$rc" -ne 0 ]; then
     grep -E 'Media3VideoExporter|Astra|Exception|FATAL' "$tmp/log" | tail -32 || true

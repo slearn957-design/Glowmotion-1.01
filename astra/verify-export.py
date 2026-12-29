@@ -17,3 +17,27 @@ for i in range(120):
     assert (b[1]>140 and b[2]>160 and b[0]<110) if i>=30 else max(b)<45,(i,b)
     assert (stack[1]>160 and stack[2]<110) if 30<=i<90 else (stack[2]>140 and stack[1]<110),(i,stack)
 print("120 frames verified. Timed objects, gaps, and overlapping layer order passed.")
+
+# Validate the camera turn, projected shape, side, upright reverse and depth.
+raw=subprocess.check_output([decoder,"-v","error","-i","smoke/planes.mp4","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgb24","-"])
+assert len(raw)==105*640*360*3,len(raw)
+for i in (6,21,36,51,66,81,96):
+    print("Plane probe",i,"centre",rgb(i,180,320),flush=True)
+for i in (6,36,51,81):assert rgb(i,180,320)[2]>160,(i,rgb(i,180,320))
+for i in (21,96):assert rgb(i,180,320)[0]>180,(i,rgb(i,180,320))
+assert max(rgb(66,180,320))<42,rgb(66,180,320)
+def spans(i):
+    points=[(x,y) for x in range(0,360,2) for y in range(0,640,2) if max(rgb(i,x,y)[1:])>135]
+    assert points,i
+    mi,ma=min(x for x,y in points),max(x for x,y in points)
+    def height(x):
+        row=[j for a,j in points if a==x]
+        return max(row)-min(row)
+    return ma-mi, height(mi+8),height(ma-8)
+front=spans(6);lean=spans(51);back=spans(81)
+print("Projected width and left/right edges",front,lean,back,flush=True)
+assert .42*front[0]<lean[0]<.62*front[0] and lean[1]>lean[2]+8,lean
+assert abs(front[0]-back[0])<4
+for i in (6,81):
+    assert rgb(i,110,250)[1]>160 and rgb(i,250,250)[2]>160
+print("Verified Z=5 camera between Z=1 and Z=10 at 0, 180 and 360 degrees. Projective 60-degree tilt, edge-on, upright reverse and depth order passed.")

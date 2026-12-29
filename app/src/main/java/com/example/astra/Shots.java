@@ -62,7 +62,7 @@ public final class Shots {
             Timed c=(Timed)obj;
             if(active(t,c.getStartSecs(),c.getDurationSecs()))result.add(obj);
         }
-        return result;
+        return PlaneRender.order(result,((State)e).getProjectId(),t,e.getHasNullLayer(),true);
     }
     static boolean active(float t,float start,float length){return t>=start && t<start+length;}
     static final String CAM="astra.camera", NIL="astra.null";

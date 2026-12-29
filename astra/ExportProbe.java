@@ -92,6 +92,32 @@ public class ExportProbe {
     static Bitmap card(int w,int h,int argb){
         Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);b.eraseColor(argb);return b;
     }
+    static void perspective()throws Exception{
+        layers.clear();keys.clear();order.clear();source=null;
+        fps=30;duration=3.5f;
+        photo("main",card(w,h,Color.BLACK),"main",0,duration,0,0,1);
+        photo("near",card(190,190,0xfff02718),"overlay",0,duration,0,0,1);
+        Bitmap b=card(190,190,0xff1660fb);
+        Canvas c=new Canvas(b);Paint marker=new Paint();
+        marker.setColor(0xff10ef35);c.drawRect(0,0,48,48,marker);
+        photo("far",b,"overlay",0,duration,0,0,1);
+        // Deliberately put the far plane in front in the ordinary 2D order.
+        org.json.JSONArray camera=new org.json.JSONArray();
+        for(int[] p:new int[][]{{0,5,0},{500,5,180},{1000,5,360},{3000,-5,0}}){
+            camera.put(new org.json.JSONArray().put(p[0]).put(true).put(0).put(0).put(p[1]).put(0).put(p[2]).put(0));
+        }
+        org.json.JSONArray data=new org.json.JSONArray().put(new org.json.JSONArray().put(true)
+            .put(new org.json.JSONArray().put(true).put(1).put(0).put(3500).put(100).put(camera).put(new org.json.JSONArray())));
+        data.put(new org.json.JSONArray().put("near").put(0).put(false).put(0).put(0).put(1).put(0).put(0).put(0));
+        for(int[] p:new int[][]{{0,0},{1500,60},{2000,90},{2500,180},{3000,0}}){
+            data.put(new org.json.JSONArray().put("far").put(p[0]).put(true).put(0).put(0).put(10).put(0).put(p[1]).put(0));
+        }
+        Class<?> cls=Class.forName("com.example.astra.Rig");
+        Method load=cls.getDeclaredMethod("load",String.class);load.setAccessible(true);
+        Method read=cls.getDeclaredMethod("read",org.json.JSONArray.class);read.setAccessible(true);
+        read.invoke(load.invoke(null,project),data);
+        export("planes.mp4",true);
+    }
     static void run()throws Exception{
         init();
         photo("main",card(w,h,Color.BLACK),"main",0,1,0,0,1);
@@ -117,6 +143,7 @@ public class ExportProbe {
         extractor.release();
         if(frames!=120)throw new AssertionError("Expected 120 frames, received "+frames);
         System.out.println("Android MediaExtractor verified 120 samples and all 120 timestamps.");
+        perspective();
     }
     public static void main(String[] argv){
         try{run();System.exit(0);}catch(Throwable e){e.printStackTrace();System.exit(1);}

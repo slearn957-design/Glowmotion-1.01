@@ -1,0 +1,137 @@
+package com.example.astra;
+
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+import android.graphics.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.IdentityHashMap;
+
+/** One immutable snapshot per layer. Android's draw scope and the MP4 compositor use
+ * the same local-to-camera transform, without changing the project or media keys. */
+public final class PlaneRender {
+    private final PlaneProjection plane;
+    private final boolean ortho;
+    private final float sx,sy;
+    private final float offsetX,offsetY;
+
+    private PlaneRender(PlaneProjection plane, boolean ortho, float x, float y, float sx, float sy) {
+        this.plane=plane;
+        this.ortho=ortho;
+        this.sx=sx;
+        this.sy=sy;
+        this.offsetX=x*sx;
+        this.offsetY=y*sy;
+    }
+
+    // Keep the flat B44 canvas path for projects without a camera or tilted media.
+    static boolean needed(PlaneProjection p,boolean ortho) {
+        return ortho || p.back || p.edgeOn || p.center.z < ScenePose.NEAR
+            || Math.abs(p.right.z)>1e-7 || Math.abs(p.down.z)>1e-7
+            || Math.abs(p.right.y)>1e-7 || p.right.x<0 || p.down.y<0;
+    }
+
+    private static PlaneRender make(String project, float seconds, String id, boolean enabled,
+                                    boolean editing,float x,float y,float sx,float sy) {
+        if (project==null || id==null || !(sx>0 && sy>0)) return null;
+        Rig rig=Rig.load(project);
+        synchronized(rig) {
+            if (!enabled && !(editing && rig.editView!=null) && !rig.planes.containsKey(id))return null;
+            PlaneProjection p=rig.surface(Rig.ms(seconds),id,enabled,editing);
+            boolean orthographic=editing && rig.editView!=null && rig.orthographicEditView;
+            return needed(p,orthographic)?new PlaneRender(p,orthographic,x,y,sx,sy):null;
+        }
+    }
+
+    public static PlaneRender preview(Shots.State state,String clip,float x,float y,float sx,float sy) {
+        if(state==null)return null;
+        return make(state.getProjectId(),state.getCurrentTimeSecs(),clip,state.getHasNullLayer(),true,x,y,sx,sy);
+    }
+
+    public static void begin(Canvas target,String project,float time,String clip,boolean enabled,float sx,float sy) {
+        PlaneRender r=make(project,time,clip,enabled,false,0,0,sx,sy);
+        target.save();
+        if(r!=null) r.concat(target,target.getWidth(),target.getHeight());
+    }
+
+    public void concat(Canvas target,float width,float height) {
+        final PlaneProjection p=plane;
+        final float cx=width*.5f-offsetX, cy=height*.5f-offsetY;
+        if(!ortho && p.center.z<ScenePose.NEAR && Math.abs(p.right.z)+Math.abs(p.down.z)<1e-7) {
+            target.clipRect(0,0,0,0);
+            return;
+        }
+        if(ortho ? Math.abs(p.right.x*p.down.y-p.right.y*p.down.x)<1e-7 : p.edgeOn) {
+            target.clipRect(0,0,0,0);
+            return;
+        }
+        float[] h=p.matrix(ortho?1:ScenePose.FOCAL_LENGTH,sx,sy);
+        if(ortho) {h[6]=0;h[7]=0;h[8]=1;}
+        // Input pixels are already in output units. Normalize them before the
+        // homogeneous divide. Keep the viewport origin independent of output size.
+        for(int i=0;i<9;i+=3) {h[i]/=sx;h[i+1]/=sy;}
+        Matrix m=new Matrix();
+        m.setValues(h);
+        m.preTranslate(-cx,-cy);
+        m.postTranslate(cx,cy);
+        if(!ortho) {
+            // Clip in destination coordinates. The third row of H^-1 is
+            // reciprocal camera-space depth. This keeps even a sliver of a
+            // plane crossing the near clip and never projects its hidden half.
+            Matrix inv=new Matrix();
+            if(!m.invert(inv)){target.clipRect(0,0,0,0);return;}
+            float[] q=new float[9];inv.getValues(q);
+            float extent=4*(Math.abs(cx)+Math.abs(cy)+width+height+target.getWidth()+target.getHeight()+1);
+            float[] a={cx-extent,cy-extent,cx+extent,cy-extent,cx+extent,cy+extent,cx-extent,cy+extent};
+            int n=4;
+            for(int j=0;j<2;j++){
+                double sign=j==0?1:-1, bias=j==0?0:1/ScenePose.NEAR;
+                float[] out=new float[16];int k=0;
+                for(int i=0;i<n;i++){
+                    int prev=2*((i+n-1)%n);
+                    float x0=a[prev],y0=a[prev+1],x1=a[2*i],y1=a[2*i+1];
+                    double u=sign*(x0*q[6]+y0*q[7]+q[8])+bias;
+                    double v=sign*(x1*q[6]+y1*q[7]+q[8])+bias;
+                    if((u>=0)!=(v>=0)){
+                        float t=(float)(u/(u-v));
+                        out[k++]=x0+t*(x1-x0);out[k++]=y0+t*(y1-y0);
+                    }
+                    if(v>=0){out[k++]=x1;out[k++]=y1;}
+                }
+                n=k/2;
+                if(n<3){target.clipRect(0,0,0,0);return;}
+                a=out;
+            }
+            Path bounds=new Path();bounds.moveTo(a[0],a[1]);
+            for(int i=1;i<n;i++)bounds.lineTo(a[2*i],a[2*i+1]);
+            bounds.close();
+            target.clipPath(bounds);
+        }
+        target.concat(m);
+    }
+
+    public interface Source { String getClipId(); }
+    public interface Preview { String getId(); }
+    public static List<?> order(List<?> rows,String project,float seconds,boolean enabled,boolean editing) {
+        if(rows.size()<2 || project==null)return rows;
+        Rig rig=Rig.load(project);
+        synchronized(rig){
+            if(rig.planes.isEmpty() && rig.layers.isEmpty())return rows;
+            int t=Rig.ms(seconds);
+            IdentityHashMap<Object,Double> depths=new IdentityHashMap<>();
+            // Preserve normal timeline order at equal depths, and leave the
+            // unlinked main track behind the stack like the editor does.
+            for(Object value:rows) {
+                String id=editing?((Preview)value).getId():((Source)value).getClipId();
+                double z=rig.surface(t,id,enabled,editing).center.z;
+                if(!editing && "main".equals(((Shots.Source)value).getTrackType())
+                        && !rig.planes.containsKey(id) && rig.parentAt(t,id).isEmpty())
+                    z=Double.POSITIVE_INFINITY;
+                depths.put(value,z);
+            }
+            List<Object> result=new ArrayList<>(rows);
+            result.sort((a,b)->Double.compare(depths.get(b),depths.get(a)));
+            return result;
+        }
+    }
+}

@@ -67,6 +67,7 @@ python3 astra/build42.py "$tmp/editor"
 python3 astra/build43.py "$tmp/editor"
 python3 astra/build44.py "$tmp/editor"
 python3 astra/build45.py "$tmp/editor"
+python3 astra/plane_draw.py "$tmp/editor"
 java -Xmx2300m -jar "$tmp/apktool.jar" b -p "$tmp/framework" -o "$tmp/rebuilt.apk" "$tmp/editor"
 
 # Repack full Android 15 ARM64 APK preserving all native libs, models, and assets

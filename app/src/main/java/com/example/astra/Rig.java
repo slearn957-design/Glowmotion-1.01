@@ -405,15 +405,33 @@ public final class Rig {
     }
 
     public static float project(String id, float time, String type, int axis, float base, boolean cameraEnabled) {
-        return project(id, time, type, axis, base, cameraEnabled, false);
+        return project(id, time, type, axis, base, cameraEnabled, false, false);
     }
 
     public static float projectEdit(String id, float time, String type, int axis, float base, boolean cameraEnabled) {
-        return project(id, time, type, axis, base, cameraEnabled, true);
+        return project(id, time, type, axis, base, cameraEnabled, true, false);
+    }
+
+    public static float projectPreview(String id, float time, String type, int axis, float base, boolean cameraEnabled) {
+        return project(id, time, type, axis, base, cameraEnabled, true, true);
+    }
+
+    public static float projectLayer(String id,float time,String type,int axis,float base,boolean enabled) {
+        return project(id,time,type,axis,base,enabled,false,true);
+    }
+
+    PlaneProjection surface(int t,String type,boolean enabled,boolean editing) {
+        ScenePose view=editing ? editView : null;
+        ScenePose camera=view!=null ? view : enabled ? cameraPose(t,cameraAt(t)) : ScenePose.from(KeySync.DEFAULT_CAMERA);
+        Track track=planes.get(type);
+        ScenePose object=ScenePose.from((track==null?tracks[2]:track).pose(t));
+        Track parent=parentAt(t,type);
+        if((enabled || view!=null) && !parent.isEmpty()) object=ScenePose.from(parent.pose(t)).child(object);
+        return new PlaneProjection(object,camera);
     }
 
     private static float project(String id, float time, String type, int axis, float base,
-                                 boolean cameraEnabled, boolean editing) {
+                                 boolean cameraEnabled, boolean editing, boolean paint) {
         if (id == null) return base;
         Rig r = load(id);
         synchronized (r) {
@@ -421,6 +439,8 @@ public final class Rig {
             Track plane = r.planes.get(type);
             ScenePose viewpoint = editing ? r.editView : null;
             if (!cameraEnabled && viewpoint == null) {
+                if(paint && plane!=null && PlaneRender.needed(r.surface(t,type,false,false),false))
+                    return axis==2?1:0;
                 if (axis == 2 && plane != null) {
                     double depth = Math.max(1, 1000 + 200*plane.at(t, 2));
                     return (float) Math.min(10, Math.max(.1, 1000 / depth));
@@ -434,11 +454,10 @@ public final class Rig {
                 base = axis == 2 ? 1 : 0;
             }
             if (viewpoint == null && shot != null && axis == 2) base *= shot.crop * .01f;
-            ScenePose camera = viewpoint == null ? r.cameraPose(t, shot) : viewpoint;
-            ScenePose object = ScenePose.from(plane.pose(t));
-            Track parent = r.parentAt(t, type);
-            if (!parent.isEmpty()) object = ScenePose.from(parent.pose(t)).child(object);
-            PlaneProjection projection = new PlaneProjection(object, camera);
+            PlaneProjection projection = r.surface(t,type,cameraEnabled,editing);
+            // The canvas matrix includes the complete rig. Keep local keyframes
+            // and manual camera offsets, avoiding a second pan, zoom or roll.
+            if(paint && PlaneRender.needed(projection,viewpoint!=null && r.orthographicEditView))return base;
             if (axis == 3) return base + projection.roll();
             ScenePose.Point center = projection.center;
             if (viewpoint != null && r.orthographicEditView) {
