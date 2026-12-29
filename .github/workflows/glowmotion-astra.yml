@@ -43,4 +43,5 @@ jobs:
           disable-animations: true
           script: |
             bash astra/check-device.sh export
-            bash astra/check-device.sh camera
+            bash astra/check-device.sh rows
+            bash astra/check-device.sh photo

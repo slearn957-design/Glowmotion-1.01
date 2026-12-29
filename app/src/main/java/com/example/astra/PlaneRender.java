@@ -11,6 +11,7 @@ import java.util.IdentityHashMap;
  * the same local-to-camera transform, without changing the project or media keys. */
 public final class PlaneRender {
     private final PlaneProjection plane;
+    private FilterStack filters;
     private final boolean ortho;
     private final float sx,sy;
     private final float offsetX,offsetY;
@@ -45,7 +46,16 @@ public final class PlaneRender {
 
     public static PlaneRender preview(Shots.State state,String clip,float x,float y,float sx,float sy) {
         if(state==null)return null;
-        return make(state.getProjectId(),state.getCurrentTimeSecs(),clip,state.getHasNullLayer(),true,x,y,sx,sy);
+        PlaneRender r=make(state.getProjectId(),state.getCurrentTimeSecs(),clip,state.getHasNullLayer(),true,x,y,sx,sy);
+        FilterStack stack=FilterStack.preview(state,clip);
+        if(stack==null)return r;
+        if(r==null)r=new PlaneRender(null,false,0,0,1,1);
+        r.filters=stack;
+        return r;
+    }
+
+    public void afterPreview(FilterStack.Painter painter,Canvas target,float width,float height){
+        if(filters!=null)filters.apply(painter,target,width,height);
     }
 
     public static void begin(Canvas target,String project,float time,String clip,boolean enabled,float sx,float sy) {
@@ -55,6 +65,8 @@ public final class PlaneRender {
     }
 
     public void concat(Canvas target,float width,float height) {
+        if(filters!=null)target.saveLayer(null,null);
+        if(plane==null)return;
         final PlaneProjection p=plane;
         final float cx=width*.5f-offsetX, cy=height*.5f-offsetY;
         if(!ortho && p.center.z<ScenePose.NEAR && Math.abs(p.right.z)+Math.abs(p.down.z)<1e-7) {

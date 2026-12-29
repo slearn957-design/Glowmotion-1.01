@@ -1,0 +1,127 @@
+package com.example.astra;
+
+import java.util.*;
+
+/** Clip-owned filter state. A preview keeps an immutable before image only
+ * until the picker is closed or the selected owner changes. */
+public final class FilterLayers {
+    private FilterLayers(){}
+    static final String NONE="None", LOOK="astra.look/";
+    public interface Grade {
+        String getTrackType();
+        String getAppliedFilter();
+        float getFilterIntensity();
+        List<String> getTargetLayerIds();
+        float getStartSecs();
+        float getDurationSecs();
+    }
+    public interface Clip extends Grade {
+        String getId();
+        boolean isHidden();
+        Object astraGrade();
+        Clip astraCopyGrade(String id,float strength,Object params);
+    }
+    public interface Editor {
+        Clip astraOwner();
+        Clip astraNewFilter();
+        List<Clip> getAdjustmentClips();
+        List<Clip> getMainClips();
+        List<Clip> getOverlayClips();
+        void setAdjustmentClips(List<Clip> value);
+        void setMainClips(List<Clip> value);
+        void setOverlayClips(List<Clip> value);
+        void setSelectedFilterName(String id);
+        void setActiveFilterAdjustment(String id);
+        void setFilterIntensity(float mix);
+        void setActiveAdjustLookId(String id);
+        void setActiveAdjustLookIntensity(float mix);
+        void clearToolSession();
+        void beginToolSession(String name);
+        List<String> getOrderedLayerTokens();
+        Set<String> getHiddenTracks();
+        float getCurrentTimeSecs();
+    }
+
+    private static final Map<Editor,Clip> pending=new WeakHashMap<>();
+    private static boolean valid(Clip c) {
+        if(c==null)return false;
+        String t=c.getTrackType();
+        return "main".equals(t)||"overlay".equals(t)||"adjustment".equals(t);
+    }
+    private static boolean same(Clip a,Clip b) {
+        return a!=null&&b!=null&&a.getTrackType().equals(b.getTrackType())&&a.getId().equals(b.getId());
+    }
+    public static String look(Editor e) {
+        Clip c=e.astraOwner();
+        if(!valid(c))return null;
+        String id=c.getAppliedFilter();
+        return id!=null&&id.startsWith(LOOK)?id.substring(LOOK.length()):null;
+    }
+    public static float lookMix(Editor e) {
+        return look(e)==null?100:e.astraOwner().getFilterIntensity();
+    }
+    public static String name(Editor e) {
+        Clip c=e.astraOwner();
+        return !valid(c)||look(e)!=null?NONE:c.getAppliedFilter();
+    }
+    public static float mix(Editor e) {
+        Clip c=e.astraOwner();
+        return !valid(c)||look(e)!=null?0:c.getFilterIntensity();
+    }
+    public static synchronized void end(Editor e){pending.remove(e);}
+    public static synchronized void begin(Editor e) {
+        Clip c=e.astraOwner();
+        // The first filter tap with no selected media creates a normal,
+        // trimmable adjustment row. Do not fall back to the playhead's clip.
+        if(!valid(c)) {
+            e.clearToolSession();
+            c=e.astraNewFilter();
+        }
+        if(valid(c)&&!same(c,pending.get(e)))pending.put(e,c);
+    }
+    private static Clip change(Editor e,Clip owner,String id,float strength,Object grade){
+        if(!valid(owner))return null;
+        String t=owner.getTrackType();
+        boolean main="main".equals(t),adj="adjustment".equals(t);
+        List<Clip> next=new ArrayList<>(main?e.getMainClips():adj?e.getAdjustmentClips():e.getOverlayClips());
+        for(int i=0;i<next.size();i++) {
+            Clip c=next.get(i);
+            if(!same(c,owner))continue;
+            Clip result=c.astraCopyGrade(id,strength,grade);
+            next.set(i,result);
+            if(main)e.setMainClips(next);
+            else if(adj)e.setAdjustmentClips(next);
+            else e.setOverlayClips(next);
+            return result;
+        }
+        return null;
+    }
+    public static void recordLook(Editor e,String look,float amount) {
+        Clip c=e.astraOwner();
+        if(valid(c))change(e,c,look==null?NONE:LOOK+look,look==null?0:amount,c.astraGrade());
+    }
+    public static void forgetLook(Editor e) {
+        if(look(e)!=null)recordLook(e,null,0);
+    }
+    public static synchronized Clip add(Editor e){
+        Clip current=e.astraOwner(),prior=pending.remove(e);
+        boolean move=same(current,prior);
+        e.clearToolSession();
+        if(move)change(e,current,prior.getAppliedFilter(),prior.getFilterIntensity(),prior.astraGrade());
+        Clip fresh=e.astraNewFilter();
+        if(move) {
+            String id=current.getAppliedFilter();
+            // A LUT is independent of any previously committed manual grade.
+            boolean hasLook=id!=null&&id.startsWith(LOOK);
+            fresh=change(e,fresh,id,current.getFilterIntensity(),hasLook?current.astraGrade():fresh.astraGrade());
+            e.setSelectedFilterName(name(e));
+            e.setFilterIntensity(mix(e));
+            e.setActiveFilterAdjustment(NONE.equals(name(e))?null:name(e));
+            e.setActiveAdjustLookId(look(e));
+            e.setActiveAdjustLookIntensity(lookMix(e));
+            e.clearToolSession();
+            e.beginToolSession("Filter");
+        }
+        return fresh;
+    }
+}

@@ -120,7 +120,7 @@ public final class DepthRow implements Function1<Context, View> {
             addView(value, new LayoutParams(Studio.dp(context, 44), -2));
 
             rotation = new TextView(context);
-            rotation.setText("3D Rotation");
+            rotation.setText("3D Move");
             rotation.setTextSize(12);
             rotation.setTextColor(Shots.accent());
             rotation.setGravity(Gravity.CENTER);
@@ -185,50 +185,97 @@ public final class DepthRow implements Function1<Context, View> {
         }
 
         private void rotationDialog() {
-            android.app.Activity activity=Studio.foreground();
-            if (activity == null || !active) return;
-            String selected = clipId;
-            int savedTime = time;
-            LinearLayout fields = new LinearLayout(activity);
+            android.app.Activity a=Studio.foreground();
+            if (a==null || !active) return;
+            final String selected=clipId;
+            final int ms=time;
+            final Rig scene=rig;
+            final Rig.Key saved;
+            synchronized(scene) { saved=scene.plane(selected).get(ms); }
+            final float[] pose=getPose();
+            final String[] names={"X","Y","Z","Pitch","Yaw","Roll"};
+            final int[] low={-6000,-6000,MIN_Z,-3600,-3600,-3600};
+            final int[] high={6000,6000,MAX_Z,3600,3600,3600};
+            final int[] unit={1,1,100,10,10,10};
+            boolean[] committed={false},changed={false};
+            LinearLayout fields=new LinearLayout(a);
             fields.setOrientation(VERTICAL);
-            int padding = Studio.dp(activity, 18);
-            fields.setPadding(padding, 0, padding, 0);
-            android.widget.EditText[] values = new android.widget.EditText[3];
-            float[] pose = getPose();
-            String[] names = {"Pitch", "Yaw", "Roll"};
-            for (int i=0; i<values.length; i++) {
-                TextView label = new TextView(activity);
+            fields.setPadding(Studio.dp(a,12),0,Studio.dp(a,12),Studio.dp(a,4));
+            android.widget.ScrollView scroll=new android.widget.ScrollView(a);
+            scroll.addView(fields);
+            android.widget.EditText[] input=new android.widget.EditText[6];
+            TextView tabs=new TextView(a);
+            tabs.setGravity(Gravity.CENTER);tabs.setTextColor(Shots.accent());
+            tabs.setText("Position    •    Rotation");
+            fields.addView(tabs,new LayoutParams(-1,Studio.dp(a,42)));
+            for(int i=0;i<6;i++) {
+                final int axis=i;
+                LinearLayout row=new LinearLayout(a);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                fields.addView(row,new LayoutParams(-1,Studio.dp(a,52)));
+                if(i>=3)row.setVisibility(GONE);
+                TextView label=new TextView(a);
                 label.setText(names[i]);
                 label.setTextColor(Shots.ink());
-                fields.addView(label);
-                android.widget.EditText field = new android.widget.EditText(activity);
-                field.setInputType(0x3002);
-                field.setTextColor(Shots.ink());
-                field.setText(Float.toString(pose[i+3]));
-                field.setContentDescription(names[i]);
-                values[i] = field;
-                fields.addView(field);
+                label.setTextSize(13);label.setGravity(Gravity.CENTER_VERTICAL);
+                row.addView(label,new LayoutParams(Studio.dp(a,48),-1));
+                ArcDial dial=new ArcDial(a);dial.setContentDescription("3D "+names[i]);
+                dial.setMax(high[i]-low[i]);dial.setProgress(Math.round(pose[i]*unit[i])-low[i]);
+                row.addView(dial,new LayoutParams(0,-1,1));
+                android.widget.EditText number=input[i]=new android.widget.EditText(a);
+                number.setTextSize(13);number.setTextColor(Shots.ink());number.setSingleLine(true);
+                number.setSelectAllOnFocus(true);number.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+                number.setInputType(0x3002);number.setText(Float.toString(pose[i]));
+                number.setContentDescription(names[i]);
+                row.addView(number,new LayoutParams(Studio.dp(a,78),-1));
+                Runnable update=()->{
+                    if(!active||time!=ms||!selected.equals(clipId)||scene!=rig)return;
+                    pose[axis]=(dial.getProgress()+low[axis])/(float)unit[axis];
+                    number.setText(Float.toString(pose[axis]));
+                    changed[0]=true;setPose(pose);
+                };
+                label.setOnLongClickListener(v->{dial.setProgress(-low[axis]);update.run();return true;});
+                dial.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                    public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user)update.run();}
+                    public void onStartTrackingTouch(SeekBar bar){}
+                    public void onStopTrackingTouch(SeekBar bar){}
+                });
             }
-            android.app.AlertDialog dialog = Shots.dialog(activity).setTitle("3D Rotation")
-                .setView(fields).setNegativeButton("Cancel", null).setPositiveButton("Apply", null).show();
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                if (!active || savedTime != time || !selected.equals(clipId)) {
-                    dialog.dismiss();
-                    return;
+            tabs.setOnClickListener(v->{
+                boolean rotations=fields.getChildAt(1).getVisibility()==VISIBLE;
+                for(int i=0;i<6;i++)fields.getChildAt(i+1).setVisibility((i>=3)==rotations?VISIBLE:GONE);
+                tabs.setText(rotations?"Rotation    •    Position":"Position    •    Rotation");
+            });
+            android.app.AlertDialog popup=Shots.dialog(a).setView(scroll)
+                .setNegativeButton("Cancel",null).setPositiveButton("Apply",null).create();
+            popup.setOnDismissListener(d->{
+                if(committed[0]||!changed[0])return;
+                synchronized(scene) {
+                    if(saved==null)scene.plane(selected).remove(ms);
+                    else scene.plane(selected).put(ms,saved);
                 }
-                float[] update = getPose();
-                for (int i=0; i<values.length; i++) {
-                    try {
-                        float degrees=Float.parseFloat(values[i].getText().toString().replace(',','.'));
-                        if (!Float.isFinite(degrees) || Math.abs(degrees)>360) throw new NumberFormatException();
-                        update[i+3] = degrees;
-                    } catch (NumberFormatException invalid) {
-                        values[i].setError("Enter degrees from −360 to 360");
-                        return;
-                    }
+                Studio.get(editor,"astraRefresh");
+            });
+            popup.show();
+            android.view.Window window=popup.getWindow();
+            if(window!=null) {
+                window.setGravity(Gravity.BOTTOM);
+                window.setDimAmount(.10f);
+                window.setLayout(-1,-2);
+            }
+            popup.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                if(!active||time!=ms||!selected.equals(clipId)||scene!=rig){popup.dismiss();return;}
+                float[] update=pose.clone();
+                for(int i=0;i<6;i++)try{
+                    float n=Float.parseFloat(input[i].getText().toString().replace(',','.'));
+                    if(!Float.isFinite(n)||n*unit[i]<low[i]||n*unit[i]>high[i])throw new NumberFormatException();
+                    update[i]=n;
+                }catch(NumberFormatException bad){
+                    if(((View)input[i].getParent()).getVisibility()!=VISIBLE)tabs.performClick();
+                    input[i].setError("Range "+low[i]/(float)unit[i]+" to "+high[i]/(float)unit[i]);
+                    input[i].requestFocus();return;
                 }
-                setPose(update);
-                dialog.dismiss();
+                committed[0]=true;setPose(update);popup.dismiss();
             });
         }
 

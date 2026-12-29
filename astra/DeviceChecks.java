@@ -24,6 +24,58 @@ public class DeviceChecks {
         Object clip=ctor.newInstance(args);
         call(clip,"setAiCutoutEnabled",enabled);return clip;
     }
+    static void filters(Class<?> state)throws Exception {
+        Class<?> api=Class.forName("com.example.astra.FilterLayers");
+        Class<?> editor=Class.forName("com.example.astra.FilterLayers$Editor");
+        Method begin=api.getMethod("begin",editor),add=api.getMethod("add",editor);
+        Object e=state.getConstructor().newInstance();
+        call(e,"setProjectId","filters-test");
+        Object a=media("one","main",false),b=media("two","main",false);
+        call(a,"setDurationSecs",6f);call(b,"setDurationSecs",6f);call(b,"setStartSecs",6f);
+        call(e,"setMainClips",Arrays.asList(a,b));
+        call(e,"setSelectedTrackType","main");call(e,"setSelectedClipId","one");
+        begin.invoke(null,e);
+        call(e,"applyFilterToSelectedLayer","LUT:Tokyo Neon");
+        Object layer=add.invoke(null,e);
+        if(!"LUT:Tokyo Neon".equals(call(layer,"getAppliedFilter")))throw new AssertionError("LUT transfer");
+        call(e,"setSelectedTrackType","main");call(e,"setSelectedClipId","one");
+        if(!"None".equals(api.getMethod("name",editor).invoke(null,e)))throw new AssertionError("Default leaked");
+        begin.invoke(null,e);
+        call(e,"applyFilterToSelectedLayer","LUT:Vintage Film");
+        call(e,"clearToolSession");
+        call(e,"setSelectedTrackType","main");call(e,"setSelectedClipId","two");
+        if(!"None".equals(api.getMethod("name",editor).invoke(null,e)))throw new AssertionError("Second clip changed");
+        call(e,"setSelectedTrackType",(Object)null);call(e,"setSelectedClipId",(Object)null);
+        begin.invoke(null,e);
+        call(e,"applyFilterToSelectedLayer","LUT:Blue Ice");
+        call(e,"clearToolSession");
+        List<?> adjustments=(List<?>)call(e,"getAdjustmentClips");
+        if(adjustments.size()!=2)throw new AssertionError("Second adjustment row");
+        if(!"LUT:Tokyo Neon".equals(call(adjustments.get(0),"getAppliedFilter"))||
+           !"LUT:Blue Ice".equals(call(adjustments.get(1),"getAppliedFilter")))throw new AssertionError("Cross-row write");
+        call(adjustments.get(1),"setFilterIntensity",37f);
+        call(adjustments.get(1),"setStartSecs",1f);
+        call(adjustments.get(1),"setDurationSecs",2f);
+        List<Object> originals=new ArrayList<>((List<?>)call(e,"getMainClips"));
+        originals.addAll(adjustments);
+        Class<?> pm=Class.forName("com.example.utils.ProjectPersistenceManager");
+        Object manager=pm.getField("INSTANCE").get(null);
+        Method serialize=pm.getDeclaredMethod("serializeClips",List.class);
+        Method deserialize=pm.getDeclaredMethod("deserializeClips",Class.forName("android.content.Context"),
+                            Class.forName("org.json.JSONArray"),List.class);
+        serialize.setAccessible(true);deserialize.setAccessible(true);
+        Object saved=serialize.invoke(manager,originals);
+        Object parsed=saved.getClass().getConstructor(String.class).newInstance(saved.toString());
+        List<?> reloaded=(List<?>)deserialize.invoke(manager,null,parsed,new ArrayList<>());
+        if(reloaded.size()!=4)throw new AssertionError("Saved filter rows "+reloaded.size());
+        for(int i=0;i<4;i++) {
+            Object original=originals.get(i),loaded=reloaded.get(i);
+            for(String getter:new String[]{"getId","getAppliedFilter","getFilterIntensity","getStartSecs","getDurationSecs"})
+                if(!Objects.equals(call(original,getter),call(loaded,getter)))throw new AssertionError("Filter JSON "+i+" "+getter);
+        }
+        if(!"LUT:Vintage Film".equals(call(reloaded.get(0),"getAppliedFilter")))throw new AssertionError("Clip LUT");
+        System.out.println("Independent LUTs, default, new layer with no selection and four separate JSON owners passed");
+    }
     public static void main(String[] args)throws Exception{
         Class.forName("android.os.Looper").getMethod("prepareMainLooper").invoke(null);
         Class<?> samples=Class.forName("com.example.astra.FilterSamples");
@@ -259,6 +311,7 @@ public class DeviceChecks {
                 }
             }
         }
+        filters(s.getClass());
         System.out.println("56 draws: main/PIP and PIP/PIP, both track orders and selections, reversed Z");
         System.out.println("Signed Android camera Z=5 turns past Z=1 and Z=10 at 0°, 180° and 360°.");
 

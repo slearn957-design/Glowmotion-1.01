@@ -91,3 +91,6 @@ for path in [theme/'ColorKt.smali',theme/'ThemeConfigKt.smali',bar,me]+[
     s=path.read_text()
     s=re.sub(r'0xff(?:ffb749|ffca75|f59e0b|fbbf24|ffd700|facc15|ffbe5d)L','0xff20e0feL',s)
     path.write_text(s)
+
+import filters46
+filters46.install(root)
