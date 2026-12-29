@@ -17,7 +17,7 @@ import kotlin.jvm.functions.Function1;
 /** The Z control uses the same per-layer track as the Camera panel. */
 public final class DepthRow implements Function1<Context, View> {
     private static final int MIN_Z = -450;
-    private static final int MAX_Z = 1500;
+    private static final int MAX_Z = 2000;
     // The editor calls the same transaction hooks for every way of closing Move.
     private static final Map<Object, Draft> drafts = new WeakHashMap<>();
     private final Object editor;
@@ -139,6 +139,12 @@ public final class DepthRow implements Function1<Context, View> {
                     setDepth(progress+MIN_Z);
                 }
             });
+            label.setOnLongClickListener(v -> {
+                if(!active)return false;
+                slider.setProgress(-MIN_Z);
+                setDepth(0);
+                return true;
+            });
             value.setOnClickListener(v -> {
                 android.app.Activity a=Studio.foreground();
                 if(a==null || !active)return;
@@ -153,7 +159,7 @@ public final class DepthRow implements Function1<Context, View> {
                             int depth=Math.round(z*100);
                             if(!Float.isFinite(z)||depth<MIN_Z||depth>MAX_Z)throw new NumberFormatException();
                             slider.setProgress(depth-MIN_Z);setDepth(depth);
-                        } catch(NumberFormatException invalid){Shots.warn("Enter Z from −4.5 to 15");}
+                        } catch(NumberFormatException invalid){Shots.warn("Enter Z from −4.5 to 20");}
                     }).show();
             });
         }

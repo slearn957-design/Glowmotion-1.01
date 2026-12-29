@@ -94,3 +94,11 @@ for path in [theme/'ColorKt.smali',theme/'ThemeConfigKt.smali',bar,me]+[
 
 import filters46
 filters46.install(root)
+
+# The 175dp lane well cut through the last visible strips. The outer
+# Column gives remaining height to the aspect-constrained preview.
+replace(ui/'EditorTimelineSequencerKt.smali','    const/16 v3, 0xaf',
+    f"""    invoke-virtual {{v1}}, {editor}->astraObserve()V
+    invoke-static {{v1}}, Lcom/example/astra/Shots;->timelineHeight({state})F
+    move-result v3
+    float-to-int v3, v3""")

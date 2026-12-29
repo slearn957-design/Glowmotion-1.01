@@ -47,8 +47,8 @@ try:
     move=inspect("pip-move")
     tap(depth_slider(move), "^Z Position$")
     moved=inspect("pip-depth")
-    depth = next(n.get("text") for n in moved if re.fullmatch(r"5\.[0-9]{2}", n.get("text","")))
-    assert 5.0 <= float(depth) <= 5.6, f"Unexpected midpoint depth: {depth}"
+    depth = next(n.get("text") for n in moved if re.fullmatch(r"7\.[0-9]{2}", n.get("text","")))
+    assert 7.60 <= float(depth) <= 7.90, f"Unexpected midpoint depth: {depth}"
     tap(moved,"^Discard$")
     tap(inspect("pip-depth-discarded"),"^Move$")
     reset=inspect("pip-move-reopened")

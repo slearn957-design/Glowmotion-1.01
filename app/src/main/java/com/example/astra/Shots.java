@@ -96,8 +96,23 @@ public final class Shots {
         Activity a=foreground();
         if(a!=null)Toast.makeText(a,msg,Toast.LENGTH_SHORT).show();
     }
+    // The AndroidView hosting a tall stack reports even the strips hidden
+    // underneath Compose's action bar. Reserve real space above the bar.
+    public static float timelineHeight(State state) {
+        Activity a=foreground();
+        if(a==null)return 175;
+        Configuration cfg=a.getResources().getConfiguration();
+        if(cfg.screenHeightDp<=cfg.screenWidthDp)return 175;
+        int count=((FilterLayers.Editor)state).getOrderedLayerTokens().size();
+        if(state.getProjectId()!=null)count+=Rig.load(state.getProjectId()).layers.size();
+        float usable=Math.max(175f,Math.min(294f,cfg.screenHeightDp*.38f));
+        return Math.min(usable,Math.max(175,36+Math.min(12,count)*21));
+    }
+
     public static void resetToolbar(CameraKeys.Editor editor,String next){
-        if(!selected(editor)&&!CAM.equals(next)&&!NIL.equals(next))return;
+        // Returning from a PIP used to keep the PIP tool offset, hiding
+        // Add, Overlay, Camera and Null on the unselected toolbar.
+        if(next!=null&&!selected(editor)&&!CAM.equals(next)&&!NIL.equals(next))return;
         if(Objects.equals(next,editor.getSelectedTrackType()))return;
         Object bar=get(editor,"getBottomToolsScrollState");
         if(bar==null)return;
