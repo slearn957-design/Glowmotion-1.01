@@ -92,6 +92,57 @@ public class ExportProbe {
     static Bitmap card(int w,int h,int argb){
         Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);b.eraseColor(argb);return b;
     }
+    // Drive the real Compose draw modifier with a software canvas. Check
+    // both viewport scales against the app compositor, before H.264 loss.
+    static void previewChecks()throws Exception{
+        Class<?> ui=Class.forName("com.example.ui.screens.VideoEditorState");
+        Object editor=ui.getConstructor().newInstance();
+        ui.getMethod("setProjectId",String.class).invoke(editor,project);
+        ui.getMethod("setHasNullLayer",boolean.class).invoke(editor,true);
+        Class<?> pass=Class.forName("com.example.astra.PlaneRender");
+        Method snapshot=pass.getMethod("preview",Class.forName("com.example.astra.Shots$State"),
+            String.class,float.class,float.class,float.class,float.class);
+        Class<?> draw=Class.forName("com.example.ui.screens.AstraPlaneDraw");
+        Constructor<?> ctor=draw.getConstructor(pass);
+        for(int scale:new int[]{1,2}){
+            int w=360*scale,h=640*scale;
+            Bitmap preview=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+            Bitmap reference=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+            Paint ink=new Paint();ink.setColor(0xff00d0ba);
+            Rect shape=new Rect(81*scale,221*scale,279*scale,419*scale);
+            Canvas c=new Canvas(preview);
+            Object nativeCanvas=Class.forName("androidx.compose.ui.graphics.AndroidCanvas_androidKt")
+                .getMethod("Canvas",Canvas.class).invoke(null,c);
+            Object context=proxy("androidx.compose.ui.graphics.drawscope.DrawContext",(o,m,a)->{
+                if(m.getName().equals("getCanvas"))return nativeCanvas;
+                throw new AssertionError(m.toString());
+            });
+            Object scope=proxy("androidx.compose.ui.graphics.drawscope.ContentDrawScope",(o,m,a)->{
+                if(m.getName().equals("getDrawContext"))return context;
+                if(m.getName().startsWith("getSize-"))return ((long)Float.floatToIntBits(w)<<32)|(Float.floatToIntBits(h)&0xffffffffL);
+                if(m.getName().equals("drawContent")){c.drawRect(shape,ink);return null;}
+                throw new AssertionError(m.toString());
+            });
+            for(float t:new float[]{1.7f,2.2f,2.7f}){
+                preview.eraseColor(0);reference.eraseColor(0);
+                ui.getMethod("setCurrentTimeSecs",float.class).invoke(editor,t);
+                Object value=snapshot.invoke(null,editor,"far",0f,0f,(float)scale,(float)scale);
+                if(value==null)throw new AssertionError("missing 3D pose at "+t);
+                int count=c.getSaveCount();
+                draw.getMethod("invoke",Object.class).invoke(ctor.newInstance(value),scope);
+                if(c.getSaveCount()!=count)throw new AssertionError("canvas leaked");
+                Canvas compare=new Canvas(reference);
+                pass.getMethod("begin",Canvas.class,String.class,float.class,String.class,boolean.class,float.class,float.class)
+                    .invoke(null,compare,project,t,"far",true,(float)scale,(float)scale);
+                compare.drawRect(shape,ink);compare.restore();
+                if(!preview.sameAs(reference))throw new AssertionError("preview drift at "+t);
+                boolean visible=preview.getPixel(w/2,h/2)!=0;
+                if(visible==(t==2.2f))throw new AssertionError("edge visibility at "+t);
+            }
+            preview.recycle();reference.recycle();
+        }
+        System.out.println("Compose plane and export matched pixel for pixel at 1x and 2x, tilt, edge and reverse.");
+    }
     static void perspective()throws Exception{
         layers.clear();keys.clear();order.clear();source=null;
         fps=30;duration=3.5f;
@@ -117,6 +168,7 @@ public class ExportProbe {
         Method read=cls.getDeclaredMethod("read",org.json.JSONArray.class);read.setAccessible(true);
         read.invoke(load.invoke(null,project),data);
         export("planes.mp4",true);
+        previewChecks();
     }
     static void run()throws Exception{
         init();
