@@ -97,12 +97,7 @@ public class ExportProbe {
         Class<?> ui=editor.getClass();
         Class<?> row=Class.forName("com.example.astra.ShotRows");
         Class<?> strip=Class.forName("com.example.astra.ShotRows$Strip");
-        // app_process has no ActivityThread font bootstrap on API 35.
-        // Let the framework load its own installed fonts before constructing a View.
-        if(Typeface.DEFAULT==null) {
-            Typeface.class.getMethod("setSystemFontMap",android.os.SharedMemory.class)
-                    .invoke(null,new Object[]{null});
-        }
+        // Exercise the actual view without loading fonts from shell-only app_process.
         Constructor<?> init=strip.getDeclaredConstructor(Context.class);init.setAccessible(true);
         Object view=init.newInstance(ctx);
         Method bind=strip.getDeclaredMethod("bind",row,int.class);bind.setAccessible(true);

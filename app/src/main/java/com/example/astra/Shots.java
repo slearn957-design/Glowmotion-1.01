@@ -22,6 +22,7 @@ public final class Shots {
         void astraRefresh();
         float getTotalProjectDuration();
         Timed astraSelectedClip();
+        PlaneRender.Preview astraVisual(String token);
         CameraKeys.Point astraMarker(float time, String track, String id);
         boolean astraBelongs(CameraKeys.Point key, String type, String id);
     }

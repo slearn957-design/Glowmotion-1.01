@@ -128,7 +128,10 @@ public final class ShotRows implements Function1<Context, View> {
             d = c.getResources().getDisplayMetrics().density;
             setFocusable(true);
             setClickable(true);
-            p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            // Standalone Android compositor tests have no zygote font map.
+            // Android's installed app still uses the medium face.
+            if (Typeface.DEFAULT != null)
+                p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         }
 
         void bind(ShotRows rows, int pos) {

@@ -83,7 +83,7 @@ def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     return loaded
 
 print("Device ABIs",shell("getprop","ro.product.cpu.abilist"),flush=True)
-apk = pathlib.Path("out/Glowmotion Astra 1.4.apk")
+apk = pathlib.Path("out/Glowmotion Astra 1.5.apk")
 # All suites share a disposable emulator. Only skip repeat installs if its
 # installed base APK matches this exact signed artifact.
 base = adb("shell", "pm", "path", pkg, check=False).decode().strip().removeprefix("package:")

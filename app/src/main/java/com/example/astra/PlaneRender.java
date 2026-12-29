@@ -111,7 +111,44 @@ public final class PlaneRender {
     }
 
     public interface Source { String getClipId(); }
-    public interface Preview { String getId(); }
+    public interface Preview { String getId(); String getTrackType(); }
+
+    // This is the outer Compose iteration, before Kotlin's reversed(). Changing
+    // only the overlay lookup list cannot change which siblings are drawn last.
+    public static List<String> tokens(Shots.State state, List<String> rows) {
+        if (rows.size() < 2 || state.getProjectId()==null) return rows;
+        Rig r=Rig.load(state.getProjectId());
+        synchronized(r) {
+            if (r.planes.isEmpty() && r.layers.isEmpty() && r.editView==null) return rows;
+            int t=Rig.ms(state.getCurrentTimeSecs());
+            boolean enabled=state.getHasNullLayer();
+            List<String> media=new ArrayList<>();
+            List<Integer> slots=new ArrayList<>();
+            java.util.HashMap<String,Double> z=new java.util.HashMap<>();
+            for (int i=0; i<rows.size(); i++) {
+                String token=rows.get(i);
+                if (!token.startsWith("clip:")) continue;
+                Preview clip=state.astraVisual(token);
+                if (clip==null) continue;
+                String kind=clip.getTrackType();
+                if (!("overlay".equals(kind)||"main".equals(kind)||"text".equals(kind))) continue;
+                slots.add(i);
+                media.add(token);
+                z.put(token,depth(r,t,clip.getId(),kind,enabled,true));
+            }
+            media.sort((a,b)->Double.compare(z.get(a),z.get(b)));
+            List<String> result=new ArrayList<>(rows);
+            for(int i=0;i<slots.size();i++) result.set(slots.get(i),media.get(i));
+            return result;
+        }
+    }
+
+    private static double depth(Rig r,int t,String id,String kind,boolean enabled,boolean editing) {
+        Rig.Track keys=r.planes.get(id);
+        if("main".equals(kind) && (keys==null || keys.isEmpty()) && r.parentAt(t,id).isEmpty())
+            return Double.POSITIVE_INFINITY;
+        return r.surface(t,id,enabled,editing).center.z;
+    }
     public static List<?> order(List<?> rows,String project,float seconds,boolean enabled,boolean editing) {
         if(rows.size()<2 || project==null)return rows;
         Rig rig=Rig.load(project);
@@ -123,10 +160,8 @@ public final class PlaneRender {
             // unlinked main track behind the stack like the editor does.
             for(Object value:rows) {
                 String id=editing?((Preview)value).getId():((Source)value).getClipId();
-                double z=rig.surface(t,id,enabled,editing).center.z;
-                if(!editing && "main".equals(((Shots.Source)value).getTrackType())
-                        && !rig.planes.containsKey(id) && rig.parentAt(t,id).isEmpty())
-                    z=Double.POSITIVE_INFINITY;
+                String kind=editing?((Preview)value).getTrackType():((Shots.Source)value).getTrackType();
+                double z=depth(rig,t,id,kind,enabled,editing);
                 depths.put(value,z);
             }
             List<Object> result=new ArrayList<>(rows);
