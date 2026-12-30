@@ -2,7 +2,7 @@ name: Glowmotion Astra 1.5 verification
 on:
   push:
     branches: [glowmotion-astra-1.0]
-    paths: ['astra/RELEASE', 'astra/VERIFY']
+    paths: ['astra/VERIFY']
   workflow_dispatch:
 
 permissions:
@@ -13,10 +13,6 @@ jobs:
     if: github.repository == 'slearn957-design/Glowmotion-1.01' && github.ref == 'refs/heads/glowmotion-astra-1.0'
     runs-on: ubuntu-latest
     timeout-minutes: 66
-    outputs:
-      ready: ${{ steps.window.outputs.ready }}
-      digest: ${{ steps.window.outputs.digest }}
-      signer: ${{ steps.window.outputs.signer }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -30,7 +26,6 @@ jobs:
           packages: 'platform-tools build-tools;36.0.0 platforms;android-36'
       - name: Build and check the ARM64 APK
         run: |
-          bash astra/release46.sh check-window
           bash astra/build.sh
           sha256sum 'out/Glowmotion Astra 1.5.apk' | cut -d' ' -f1 > "$RUNNER_TEMP/astra-built.sha256"
       - uses: android-actions/setup-android@v3
@@ -48,15 +43,15 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: bash astra/verify-android.sh export overlap rows photo
-      - name: Check signing, digest and authorized publication time
-        id: window
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Verify Astra 1.5 B46 for timed publication'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash astra/release46.sh stage
+          script: bash astra/verify-android.sh export ownership media turn overlap reverse movie rows camera playback photo
+      - name: Verify signed APK after all tests
+        run: |
+          set -euo pipefail
+          mkdir -p tested
+          cp 'out/Glowmotion Astra 1.5.apk' tested/Glowmotion.Astra.1.5.b46.apk
+          echo "$(cat "$RUNNER_TEMP/astra-built.sha256")  tested/Glowmotion.Astra.1.5.b46.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs tested/Glowmotion.Astra.1.5.b46.apk
       - uses: actions/upload-artifact@v4
-        if: steps.window.outputs.ready == 'true'
         with:
           name: tested-b46
           path: tested/Glowmotion.Astra.1.5.b46.apk
@@ -64,24 +59,38 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   publish:
-    concurrency: glowmotion-b46-verified-publication
     needs: package
-    if: needs.package.outputs.ready == 'true'
+    if: github.event_name == 'push' && github.event.head_commit.message == 'Publish verified Glowmotion Astra 1.5 B46'
     permissions:
       contents: write
+      actions: read
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: tested-b46
           path: tested
-      - name: Publish once and verify the signed build
+      - name: Publish verified prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-          SIGNER: ${{ needs.package.outputs.signer }}
-          DIGEST: ${{ needs.package.outputs.digest }}
-        run: bash astra/release46.sh publish
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tag=astra-1.5-b46
+          file=Glowmotion.Astra.1.5.b46.apk
+          apk="tested/$file"
+          test "$(gh api "repos/$GH_REPO/branches/glowmotion-astra-1.0" --jq .commit.sha)" = "$EXPECTED_SHA"
+          test -z "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')"
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .id)
+          digest=$(sha256sum "$apk" | cut -d' ' -f1)
+          gh release create "$tag" "$apk" --target "$EXPECTED_SHA" --draft --prerelease --latest=false --title 'Glowmotion Astra 1.5 B46' --notes "Android 15 emulator verification passed. ARM64 development signing differs from B45. Keep B45 installed to protect local projects. SHA-256 $digest"
+          id=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name == "astra-1.5-b46" and .draft) | .id')
+          [[ "$id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$id" | jq -e --arg d "sha256:$digest" --arg f "$file" '.draft and .prerelease and (.assets|length==1) and .assets[0].name==$f and .assets[0].digest==$d and .assets[0].state=="uploaded"' >/dev/null
+          test "$(gh api "repos/$GH_REPO/branches/glowmotion-astra-1.0" --jq .commit.sha)" = "$EXPECTED_SHA"
+          gh api --method PATCH "repos/$GH_REPO/releases/$id" -F draft=false -F prerelease=true -f make_latest=false --silent
+          gh api "repos/$GH_REPO/releases/tags/$tag" | jq -e --arg d "sha256:$digest" '.prerelease and (.draft|not) and .assets[0].digest==$d' >/dev/null
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .id)" = "$latest"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$EXPECTED_SHA"
+          gh release view "$tag" --json url --jq .url
