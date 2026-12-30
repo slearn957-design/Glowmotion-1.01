@@ -169,7 +169,55 @@ public class LayerChecks {
         }
         System.out.println("Cancelled Camera, Null and image dials preserve fractional keys, interpolation and cuts");
     }
+    private static void selection() {
+        Rig rig=Rig.load("selection");
+        Shots.State editor=(Shots.State)java.lang.reflect.Proxy.newProxyInstance(
+                Shots.State.class.getClassLoader(),new Class[]{Shots.State.class},(s,method,args)->{
+            switch(method.getName()){
+                case "getProjectId": return "selection";
+                case "getHasNullLayer": return true;
+                case "getCurrentTimeSecs": return 0f;
+                case "astraObserve": return null;
+                default:throw new AssertionError(method);
+            }
+        });
+        rig.addLayer(true,0);
+        ok(SelectionBox.handles(editor,"flat",450,800,180,180,74,4,1,0,0,0,100,100,false)==null);
+        int checks=0;
+        for(float pitch:new float[]{-41.4f,-92.6f,-157.8f,75.9f,59.2f,44.4f,105.7f})
+        for(float yaw:new float[]{0,-23.3f,-107.1f})
+        for(boolean cropped:new boolean[]{true,false}) {
+            rig.plane("left").put(0,new Rig.Key(new float[]{-672,0,15,pitch,yaw,0},false));
+            float[] box=SelectionBox.handles(editor,"left",450,800,180,180,74,4,1,0,10,20,80,90,cropped);
+            ok(box!=null && box[2]<-100 && box[2]>-220 && box[0]<90 && box[1]<90);
+            // Check each projected source corner independently against the
+            // rotated handle frame. All four sides must touch the convex hull.
+            PlaneProjection p=rig.surface(0,"left",true,true);
+            double a=Math.toRadians(box[4]),co=Math.cos(a),si=Math.sin(a);
+            double[] gaps={100,100,100,100};
+            for(double u:cropped?new double[]{-72,54}:new double[]{-90,90})
+            for(double v:cropped?new double[]{-54,72}:new double[]{-90,90}){
+                double x=74+u,y=4+v,z=p.center.z+x*p.right.z+y*p.down.z;
+                double px=p.focal*(p.center.x+x*p.right.x+y*p.down.x)/z-box[2];
+                double py=p.focal*(p.center.y+x*p.right.y+y*p.down.y)/z-box[3];
+                double sx=px*co+py*si,sy=py*co-px*si;
+                double[] d={box[0]/2+sx,box[0]/2-sx,box[1]/2+sy,box[1]/2-sy};
+                for(int i=0;i<4;i++)gaps[i]=Math.min(gaps[i],d[i]);
+            }
+            for(double gap:gaps)ok(Math.abs(gap)<.001);
+            ok(SelectionBox.handles(editor,"flat",450,800,180,180,74,4,1,0,0,0,100,100,false)==null);
+            checks++;
+        }
+        rig.plane("left").put(0,new Rig.Key(new float[]{0,0,-6,0,0,0},false));
+        ok(SelectionBox.crop(editor,true,"left",450,800,180,180,0,0,1,0)[2]<-10000);
+        rig.plane("left").put(0,new Rig.Key(new float[]{0,0,0,90,0,0},false));
+        ok(SelectionBox.handles(editor,"left",450,800,180,180,0,0,1,0,0,0,100,100,false)[2]<-10000);
+        rig.plane("left").put(0,new Rig.Key(new float[]{0,0,-4.9f,70,0,0},false));
+        for(float v:SelectionBox.crop(editor,true,"left",450,800,180,180,0,0,1,0))ok(Float.isFinite(v));
+        System.out.println(checks+" projected selection frames, crop, clip isolation and near clipping passed");
+    }
     public static void main(String[] args) {
+        selection();
         cancelledDrags();
         filters();
         // Older projects use the sentinel end "until the project ends".

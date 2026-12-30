@@ -24,6 +24,7 @@ with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2]) as b
                 assert b'Lcom/example/astra/PlaneRender;' in class_names(built.read('classes11.dex'))
                 assert b'astraBegin' in built.read('classes6.dex')
                 assert b'projectPreview' in after
+                assert all(key in after for key in (b'astraPipBox',b'astraMainBox',b'astraCropBox',b'Lcom/example/astra/SelectionBox;'))
             assert expected==class_names(after),path
             if path=='classes4.dex':
                 for marker in [b'quick_keyframe_button',b'export_button',b'back_button',b'export_pause_button',b'resume_checkpoint_button',b'export_format_webm_alpha']:

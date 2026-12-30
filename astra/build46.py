@@ -20,9 +20,9 @@ def replace(file, before, after):
     assert data.count(before)==1,(file.name,before,data.count(before))
     file.write_text(data.replace(before,after))
 
-replace(meta/'BuildConfig.smali','1.0.45','1.5.46')
-replace(meta/'BuildConfig.smali','VERSION_CODE:I = 0x2d','VERSION_CODE:I = 0x2e')
-replace(meta/'GlowmotionApplication$Companion.smali','1.0.45 (45)','1.5.46 (46)')
+replace(meta/'BuildConfig.smali','1.0.45','1.5.47')
+replace(meta/'BuildConfig.smali','VERSION_CODE:I = 0x2d','VERSION_CODE:I = 0x2f')
+replace(meta/'GlowmotionApplication$Companion.smali','1.0.45 (45)','1.5.47 (47)')
 for f in (ui/'EditorCanvasViewKt.smali',ui/'FullscreenPreviewOverlayKt.smali'):
     replace(f,editor+'->getOrderedLayerTokens()'+lst,editor+'->astraDrawTokens()'+lst)
 
@@ -113,3 +113,6 @@ replace(ui/'EditorTimelineSequencerKt.smali','    const/16 v3, 0xaf',
 
 import depth46
 depth46.install(root)
+
+import selection47
+selection47.install(root)

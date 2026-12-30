@@ -67,6 +67,30 @@ public final class PlaneRender {
         if(r!=null) r.concat(target,target.getWidth(),target.getHeight());
     }
 
+    // Use the very same snapshot and local-to-camera mapping for the
+    // editor controls. Do not open a paint/filter pass for the selection.
+    static float[] selectionMatrix(Shots.State state,String id,float x,float y) {
+        if(state==null)return null;
+        state.astraObserve();
+        PlaneRender r=make(state.getProjectId(),state.getCurrentTimeSecs(),id,
+            state.getHasNullLayer(),true,x,y,1,1);
+        if(r==null)return null;
+        return r.matrix();
+    }
+
+    private float[] matrix() {
+        return matrix(plane,ortho,sx,sy);
+    }
+
+    static float[] matrix(PlaneProjection p,boolean ortho,float sx,float sy) {
+        float[] h=p.matrix(ortho?1:p.focal,sx,sy);
+        if(ortho) {h[6]=0;h[7]=0;h[8]=1;}
+        // Input pixels are already in output units. Normalize them before the
+        // homogeneous divide. Keep the viewport origin independent of output size.
+        for(int i=0;i<9;i+=3) {h[i]/=sx;h[i+1]/=sy;}
+        return h;
+    }
+
     public void concat(Canvas target,float width,float height) {
         if(filters!=null)target.saveLayer(null,null);
         if(plane==null)return;
@@ -80,11 +104,7 @@ public final class PlaneRender {
             target.clipRect(0,0,0,0);
             return;
         }
-        float[] h=p.matrix(ortho?1:p.focal,sx,sy);
-        if(ortho) {h[6]=0;h[7]=0;h[8]=1;}
-        // Input pixels are already in output units. Normalize them before the
-        // homogeneous divide. Keep the viewport origin independent of output size.
-        for(int i=0;i<9;i+=3) {h[i]/=sx;h[i+1]/=sy;}
+        float[] h=matrix();
         Matrix m=new Matrix();
         m.setValues(h);
         m.preTranslate(-cx,-cy);
