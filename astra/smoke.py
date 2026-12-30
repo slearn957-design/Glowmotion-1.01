@@ -156,10 +156,22 @@ try:
         inspect("gif")
         shell("input","keyevent","4")
         home = inspect("back")
-    tap(home,"^Create Project$|^Create New Project$")
-    tap(inspect("new"),"^Create$")
-    time.sleep(3)
-    editor=inspect("editor")
+    # Pixel Launcher can absorb either tap on a cold boot. Retry only
+    # while the original home page or the untouched aspect sheet is visible.
+    # Never repeat Create after reaching the editor.
+    editor=home
+    for attempt in range(3):
+        labels={n.get(k) for n in editor for k in ("text","content-desc") if n.get("package")==pkg}
+        if "9:16" not in labels and ("Create New Project" in labels or "Create New" in labels or attempt==0):
+            tap(editor,"^Create Project$|^Create New Project$")
+            editor=inspect("new"+str(attempt))
+            labels={n.get(k) for n in editor for k in ("text","content-desc") if n.get("package")==pkg}
+        if {"9:16","Create","Cancel"}<=labels:
+            tap(editor,"^Create$")
+            time.sleep(3)
+            editor=inspect("editor"+str(attempt))
+        if any("export" in (n.get("text","")+n.get("content-desc","")).lower() for n in editor):
+            break
     # Pixel 6 emulator on API 35 reports 4 uint32s then RGBA8888 pixels.
     # Verify the actual editor and empty preview, avoiding controls and text.
     if os.environ.get("ASTRA_SUITE") in ("camera","photo","rows"):
