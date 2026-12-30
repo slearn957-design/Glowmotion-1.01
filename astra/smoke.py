@@ -22,7 +22,7 @@ def inspect(name):
             nodes=list(ET.fromstring(xml).iter("node"))
         except ET.ParseError:
             continue
-        if nodes:break
+        if any(n.get("text") or n.get("content-desc") for n in nodes):break
     else:raise AssertionError('No fresh accessibility tree for '+name)
     (out/(name+".xml")).write_text(xml)
     # Wait for the current accessibility state before capturing the pixels.
@@ -106,7 +106,7 @@ def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     tap(nodes,menu)
     for attempt in range(5):
         picker=inspect("picker" if attempt==0 else "picker-retry-"+str(attempt))
-        if any(title in str(n.attrib) or "documentsui" in n.get("package","") for n in picker):
+        if any(title in str(n.attrib) or re.search("Show roots|Open navigation drawer|Show storage|Files in Downloads",n.get("content-desc","")+" "+n.get("text",""),re.I) for n in picker):
             break
     choose_media(picker,title)
     time.sleep(9)
@@ -164,8 +164,15 @@ try:
     # Verify the actual editor and empty preview, avoiding controls and text.
     if os.environ.get("ASTRA_SUITE") in ("camera","photo","rows"):
         import struct
-        shot=adb("exec-out","screencap")
-        w,h,fmt,_=struct.unpack_from("<4I",shot)
+        # An adb reconnection can cut the raw RGBA stream mid-row.
+        # Retake the entire frame. Never compare partial or stale bytes.
+        for capture in range(4):
+            shot=adb("exec-out","screencap",check=False)
+            if len(shot)>=16:
+                w,h,fmt,_=struct.unpack_from("<4I",shot)
+                if w>0 and h>0 and len(shot)==16+w*h*4:break
+            time.sleep(1)
+        else:raise AssertionError(("Incomplete device screenshot",len(shot)))
         assert len(shot)==16+w*h*4 and fmt in (1,2,5),(w,h,fmt,len(shot))
         tone=0 if os.environ["ASTRA_SUITE"] in ("camera","rows") and os.environ.get("ASTRA_PALETTE")!="light" else 255
         for x in (w//32,w//3):

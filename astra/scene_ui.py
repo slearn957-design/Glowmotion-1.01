@@ -66,6 +66,12 @@ def exact(nodes,value):
     n=next(n for n in nodes if re.fullmatch(r'[-−]?[0-9]+[.][0-9]{2}',n.get('text','')))
     tap([n],'.+')
     popup=inspect('input-'+str(value))
+    # A launcher dialog can take the tap before the numeric editor opens.
+    # Retry only if Move is still showing the original numeric control.
+    if not any('EditText' in node.get('class','') for node in popup) and has(popup,'Z Position'):
+        old=next(node for node in popup if node.get('text')==n.get('text'))
+        tap([old],'.+')
+        popup=inspect('reopen-input-'+str(value))
     for attempt in range(3):
         field=next(n for n in popup if 'EditText' in n.get('class',''))
         x,y,r,b=box(field)

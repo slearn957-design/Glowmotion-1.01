@@ -1,2 +1,3 @@
 Astra 1.5 / filter cuts
 Check adjacent tints, cold reopen, reverse Z, and the compact timeline after deleting a shot.
+Wait for loaded DocumentsUI, numeric fields and an intact RGBA capture after emulator reconnects.
