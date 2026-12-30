@@ -43,8 +43,7 @@ public final class FilterStack {
         for(Grade g:rows) {
             if(!"adjustment".equals(g.getTrackType())||!tint(g))continue;
             if(g instanceof Clip?((Clip)g).isHidden():((Source)g).getHidden())continue;
-            float t=g.getStartSecs();
-            if(time<t||time>=t+g.getDurationSecs())continue;
+            if(!Shots.active(time,g.getStartSecs(),g.getDurationSecs()))continue;
             int pos=order.indexOf("clip:"+id(g));
             if(pos<0)pos=order.indexOf("track:adjustment");
             List<String> targets=g.getTargetLayerIds();

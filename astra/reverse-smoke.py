@@ -74,7 +74,7 @@ try:
     assert has(moved,'5.44'),'Tap picked the occluded plane'
     sample(moveY,'red selected',True)
     left,right,y=rail(moved)
-    drag=subprocess.Popen(['adb','shell','input','swipe',str(right-3),str(y),str(left+3),str(y),'2200'])
+    drag=subprocess.Popen(['adb','shell','input','swipe',str(right-3),str(y),str(max(1,left-48)),str(y),'2200'])
     time.sleep(1.4)
     sample(moveY,'live inward crossing')
     assert drag.wait(timeout=8)==0

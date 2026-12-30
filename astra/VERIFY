@@ -1,2 +1,2 @@
-Astra 1.5 / complete
-Require all emulator checks on the same signed ARM64 APK before timed release.
+Astra 1.5 / filter cuts
+Check adjacent tints, cold reopen, reverse Z, and the compact timeline after deleting a shot.

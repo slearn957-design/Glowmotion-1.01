@@ -108,6 +108,15 @@ def decode(movie,n):
     assert len(data)==n*640*360*3,(movie,len(data))
     return data
 
+# Compare each decoded sample to a single isolated tint, including the
+# 0.7 second cut where a float sum used to show both LUTs on one frame.
+raw=decode("cut-grades",120)
+for i in range(120):
+    actual=rgb(i,180,320)
+    expected=samples[1 if 12<=i<84 else 3 if 84<=i<108 else 0]
+    if i in (11,12,83,84,85,107,108):print("Filter cut",i,actual,expected)
+    assert distance(actual,expected)<7,("cut-grades",i,actual,expected)
+print("All 120 samples at adjacent filter boundaries have one active grade or neutral.")
 raw=decode("directions",84)
 colours=[(22,96,251),(32,239,52),(240,39,24),(245,208,0),(22,96,251),(233,30,238),(18,234,229)]
 for i in range(84):

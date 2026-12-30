@@ -65,6 +65,24 @@ public class LayerChecks {
             ok((stack==null?0:stack.size())==want.size());
             for(int i=0;i<want.size();i++)ok(want.get(i).equals(stack.at(i)));
         }
+        // Abutting ranges cannot grade a frame twice, in particular
+        // at 700 ms (frame 84 at 120 fps). Do not round a frame time up.
+        Row outgoing=new Row("blue","adjustment","LUT:Blue Ice",95,.100f,.600f);
+        Row incoming=new Row("sun","adjustment","LUT:Sunset",72,.700f,1);
+        for(int rate:new int[]{10,20,30,60,120}){
+            int split=rate*7/10;
+            for(int offset=-1;offset<=1;offset++){
+                float time=(split+offset)/(float)rate;
+                FilterStack stack=FilterStack.collect(a,List.of(outgoing,incoming),order,Set.of(),time);
+                ok(stack!=null&&stack.size()==1);
+                ok(stack.at(0).equals(offset<0?outgoing.lut:incoming.lut));
+            }
+        }
+        ok(Shots.active(2/120f,0,.017f));
+        ok(!Shots.active(.017f,0,.017f));
+        ok(Shots.active(3/120f,1/120f,3/120f));
+        ok(!Shots.active(4/120f,1/120f,3/120f));
+        ok(!Shots.active(.700f,.100f,.600f));
         sunset.targets=List.of("b");
         ok(FilterStack.collect(a,rows,order,Set.of(),.8f).size()==1);
         ok(FilterStack.collect(b,rows,order,Set.of(),1f).size()==3);

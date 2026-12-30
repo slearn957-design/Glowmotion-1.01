@@ -434,6 +434,18 @@ public class ExportProbe {
             order.add(0,"clip:"+id);
         }
         export("grade.mp4",false);
+        // Repeat the same two grades with an exact cut. The 84th
+        // zero-based sample must already have the incoming grade alone.
+        layers.clear();keys.clear();order.clear();source=null;
+        duration=1;fps=120;
+        photo("cut-neutral",card(w,h,0xff808080),"main",0,1,0,0,1);
+        layers.add(defaults("LayerExportSpec",1,"adjustment",2,"outgoing",3,null,4,"Adjustment",
+            5,.1f,6,.6f,28,"LUT:Blue Ice",29,100f,52,true));
+        layers.add(defaults("LayerExportSpec",1,"adjustment",2,"incoming",3,null,4,"Adjustment",
+            5,.7f,6,.2f,28,"LUT:Sunset",29,100f,52,true));
+        order.add(0,"clip:outgoing");
+        order.add(0,"clip:incoming");
+        export("cut-grades.mp4",false);
     }
     static void run()throws Exception{
         init();

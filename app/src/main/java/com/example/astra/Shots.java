@@ -67,7 +67,17 @@ public final class Shots {
         }
         return PlaneRender.order(result,((State)e).getProjectId(),t,e.getHasNullLayer(),true);
     }
-    static boolean active(float t,float start,float length){return t>=start && t<start+length;}
+    static boolean active(float t,float start,float length) {
+        if (!(length>0 && t>=start)) return false;
+        // Preserve sub-millisecond frame samples. Add authored millisecond
+        // bounds as integers only when both really came from that grid.
+        // 100 ms + 600 ms as floats rounds *above* 0.7f and otherwise
+        // composites the outgoing and incoming filters on the same frame.
+        long a=Math.round(start*1000d), n=Math.round(length*1000d);
+        if (start==(float)(a/1000d) && length==(float)(n/1000d))
+            return t < (float)((a+n)/1000d);
+        return t < start+length;
+    }
     static final String CAM="astra.camera", NIL="astra.null";
     static boolean selected(CameraKeys.Editor e){
         return CAM.equals(e.getSelectedTrackType()) || NIL.equals(e.getSelectedTrackType());

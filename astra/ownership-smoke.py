@@ -136,7 +136,14 @@ try:
     assert delta(baseline,first)<10,('Unfiltered source changed',first,baseline)
     tray=main_picker(clip)
     value=click(tray,'Vintage Film filter preview','video-tentative')
-    assert has(value,'80%')
+    # The emulator's launcher watchdog can consume the first tap.
+    # Only replay the action if that specific interruption was observed
+    # and the unchanged picker is still showing, never on a changed LUT.
+    if (not has(value,'80%') and has(value,'Vintage Film filter preview')
+            and (out/'video-tentative-waited.xml').exists()
+            and "Pixel Launcher" in (out/'video-tentative.xml').read_text()):
+        value=click(value,'Vintage Film filter preview','retry-after-launcher')
+    assert has(value,'Vintage Film Adjustments') and has(value,'80%')
     tentative=sample()
     tray=click(value,'Back to Filters','picker-returned')
     layer=click(tray,'+ Add as layer','transferred')

@@ -110,17 +110,17 @@ try:
     assert has(dup,'Camera 2 track')
     none=click(dup,'Delete','camera-deleted')
     assert has(none,'Camera track') and not has(none,'Camera 2 track')
-    for attempt in range(3):
-        shell('input','swipe','85','1825','1020','1825','455')
-        none=inspect('rewound-'+str(attempt))
-        if has(none,'00:00.00'): break
     if not has(none,'00:00.00'):
-        # On a device where the ruler consumes drags, snap via the shot.
-        shell('input','tap','280','1902')
-        cam=inspect('rewind-strip')
+        # Use the actual remaining shot and its own time slider. Screen
+        # coordinates from the old timeline can hit the unselected gutter.
+        cam=click(none,'Camera track','rewind-strip')
         move=click(cam,'Move','rewind-move')
-        shell('input','tap','22','1762')
-        cam=click(inspect('rewind-start'),'Apply','rewind-apply')
+        bar=next(n for n in move if n.get('content-desc')=='Timeline')
+        l,t,r,b=map(int,re.findall(r'\d+',bar.get('bounds')))
+        shell('input','tap',str(l+1),str((t+b)//2))
+        first=inspect('rewind-start')
+        assert has(first,'0.000s')
+        cam=click(first,'Apply','rewind-apply')
         shell('input','tap','215','460')
         none=inspect('rewind-clear')
     assert has(none,'00:00.00')
