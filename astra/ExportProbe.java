@@ -245,6 +245,7 @@ public class ExportProbe {
         Method read=cls.getDeclaredMethod("read",org.json.JSONArray.class);read.setAccessible(true);
         read.invoke(load.invoke(null,project),data);
         export("sliced.mp4",true);
+        export("default-view.mp4",false);
     }
     static void renderRig(String movie,JSONArray data)throws Exception {
         Class<?> cls=Class.forName("com.example.astra.Rig");

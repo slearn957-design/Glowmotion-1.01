@@ -159,15 +159,23 @@ public final class PlaneRender {
     }
 
     static boolean backdrop(Rig r,int t,String id,String kind,boolean enabled,boolean editing) {
-        // An untouched main clip belongs to the Z=0 plane under a camera.
-        // Only keep the historic always-behind behaviour in the flat editor.
-        if((enabled && r.cameraAt(t)!=null) || (editing && r.editView!=null))return false;
-        Rig.Track keys=r.planes.get(id);
-        return "main".equals(kind) && (keys==null || keys.isEmpty()) && r.parentAt(t,id).isEmpty();
+        // The default camera also sees the main at Z=0. Switching an
+        // identity camera on or off must never flip a real 3D crossing.
+        // Retain the legacy backdrop only in an entirely flat project.
+        if(!"main".equals(kind) || (enabled && r.cameraAt(t)!=null)
+            || (editing && r.editView!=null))return false;
+        for(Rig.Track track:r.planes.values())if(!track.isEmpty())return false;
+        if(enabled)for(Rig.Layer layer:r.layers)
+            if(!layer.camera && layer.active(t) && !layer.track.isEmpty() && !layer.members.isEmpty())return false;
+        return true;
     }
     private static double depth(Rig r,int t,String id,String kind,boolean enabled,boolean editing) {
         if(backdrop(r,t,id,kind,enabled,editing))return Double.POSITIVE_INFINITY;
-        return r.surface(t,id,enabled,editing).center.z;
+        // sin(360°) leaves a tiny residual. Round below one millionth of
+        // a canvas pixel so coplanar siblings retain timeline order after a
+        // full turn. Quantized keys keep the sort comparator transitive.
+        double z=r.surface(t,id,enabled,editing).center.z;
+        return Math.rint(z*1e6)/1e6 + 0d;
     }
     public static List<?> order(List<?> rows,String project,float seconds,boolean enabled,boolean editing) {
         if(rows.size()<2 || project==null)return rows;

@@ -102,10 +102,31 @@ public class DeviceChecks {
         call(e,"setSelectedTrackType","main");call(e,"setSelectedClipId","two");
         begin.invoke(null,e);
         call(e,"applyFilterToSelectedLayer","LUT:Tokyo Neon");
+        // Deliberately save in the middle of a live preview. A process death
+        // here must retain the two different committed choices on disk.
+        String json=(String)call(manager,"buildProjectJsonString",e);
+        Object project=Class.forName("org.json.JSONObject").getConstructor(String.class).newInstance(json);
+        Object mains=call(project,"getJSONArray","mainClips");
+        Object second=call(mains,"getJSONObject",1);
+        if(!"LUT:Sunset".equals(call(second,"getString","appliedFilter")))throw new AssertionError("Preview reached disk");
+        if(!"LUT:Tokyo Neon".equals(api.getMethod("name",editor).invoke(null,e)))throw new AssertionError("Autosave changed live picker");
         Object extra=add.invoke(null,e);
         if(!"LUT:Tokyo Neon".equals(call(extra,"getAppliedFilter")))throw new AssertionError("Transferred preview");
         if(!"LUT:Sunset".equals(call(((List<?>)call(e,"getMainClips")).get(1),"getAppliedFilter")))
             throw new AssertionError("Overwrote B's committed filter");
+        json=(String)call(manager,"buildProjectJsonString",e);
+        project=Class.forName("org.json.JSONObject").getConstructor(String.class).newInstance(json);
+        Object savedRows=call(project,"getJSONArray","adjustmentClips");
+        if(!"LUT:Tokyo Neon".equals(call(call(savedRows,"getJSONObject",2),"getString","appliedFilter")))
+            throw new AssertionError("Transferred grade not committed");
+        System.out.println("Live picker, autosave, transfer and committed project JSON passed");
+        call(e,"clearToolSession");
+        call(e,"setActiveToolSetting",(Object)null);
+        call(e,"selectClip","main","one");
+        call(e,"selectClip","adjustment",call(extra,"getId"));
+        if(call(e,"getActiveToolSetting")!=null ||
+           !call(extra,"getId").equals(call(call(e,"getSelectedClip"),"getId")))
+            throw new AssertionError("Filter selection hid the timeline or selected the wrong owner");
         Set<Object> ids=new HashSet<>();
         for(int i=0;i<13;i++){
             Object row=add.invoke(null,e);
@@ -375,13 +396,14 @@ public class DeviceChecks {
         // Main's default position has no key. It must still be occludable at
         // Z=0 with a Camera, even when the PIP is the only layer ever edited.
         front.clear();
-        for(float z:new float[]{-1,1,-1,1}) {
+        for(boolean useCamera:new boolean[]{true,false})for(float z:new float[]{-1,1,-1,1}) {
+            call(scene,"setHasNullLayer",useCamera);
             moving.put(0,key.newInstance(new float[]{0,0,z},false));
             List<?> draw=(List<?>)call(scene,"astraDrawTokens");
             int ai=draw.indexOf("clip:a"),bi=draw.indexOf("clip:b");
             if(ai<0||bi<0||(bi<ai)!=(z<0))throw new AssertionError("Default main depth "+z+" "+draw);
         }
-        System.out.println("Unedited main at Z=0 swaps with a moving PIP under a camera.");
+        System.out.println("Unedited main at Z=0 swaps with a moving PIP with and without a camera.");
         filters(s.getClass());
         System.out.println("56 draws: main/PIP and PIP/PIP, both track orders and selections, reversed Z");
         System.out.println("Signed Android camera Z=5 turns past Z=1 and Z=10 at 0°, 180° and 360°.");

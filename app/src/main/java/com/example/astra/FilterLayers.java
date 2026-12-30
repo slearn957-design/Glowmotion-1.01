@@ -33,6 +33,8 @@ public final class FilterLayers {
         void setAdjustmentClips(List<Clip> value);
         void setMainClips(List<Clip> value);
         void setOverlayClips(List<Clip> value);
+        String getSelectedFilterName();
+        float getFilterIntensity();
         void setSelectedFilterName(String id);
         void setActiveFilterAdjustment(String id);
         void setFilterIntensity(float mix);
@@ -45,7 +47,42 @@ public final class FilterLayers {
         float getCurrentTimeSecs();
     }
 
-    private static final Map<Editor,Clip> pending=new WeakHashMap<>();
+    private static final class Preview {
+        final Clip original;
+        final String globalName;
+        final float globalMix;
+        Preview(Editor e,Clip clip) {
+            original=clip.astraCopyGrade(clip.getAppliedFilter(),clip.getFilterIntensity(),clip.astraGrade());
+            globalName=e.getSelectedFilterName();
+            globalMix=e.getFilterIntensity();
+        }
+    }
+    private static final Map<Editor,Preview> pending=new WeakHashMap<>();
+
+    // Autosave can run while an intensity slider is down. Preserve the live
+    // picture, but write only the committed settings for that exact owner.
+    // Copy onto the current row so a concurrent trim or rename is retained.
+    public static synchronized List<Clip> committed(Editor e,List<Clip> rows) {
+        Preview draft=pending.get(e);
+        if(draft==null)return rows;
+        Clip prior=draft.original;
+        for(int i=0;i<rows.size();i++){
+            Clip row=rows.get(i);
+            if(!same(row,prior))continue;
+            List<Clip> copy=new ArrayList<>(rows);
+            copy.set(i,row.astraCopyGrade(prior.getAppliedFilter(),prior.getFilterIntensity(),prior.astraGrade()));
+            return copy;
+        }
+        return rows;
+    }
+    public static synchronized String savedName(Editor e) {
+        Preview draft=pending.get(e);
+        return draft==null?e.getSelectedFilterName():draft.globalName;
+    }
+    public static synchronized float savedMix(Editor e) {
+        Preview draft=pending.get(e);
+        return draft==null?e.getFilterIntensity():draft.globalMix;
+    }
     private static boolean valid(Clip c) {
         if(c==null)return false;
         String t=c.getTrackType();
@@ -106,7 +143,8 @@ public final class FilterLayers {
             e.clearToolSession();
             c=e.astraNewFilter();
         }
-        if(valid(c)&&!same(c,pending.get(e)))pending.put(e,c);
+        Preview draft=pending.get(e);
+        if(valid(c)&&(draft==null||!same(c,draft.original)))pending.put(e,new Preview(e,c));
     }
     private static Clip change(Editor e,Clip owner,String id,float strength,Object grade){
         if(!valid(owner))return null;
@@ -133,7 +171,8 @@ public final class FilterLayers {
         if(look(e)!=null)recordLook(e,null,0);
     }
     public static synchronized Clip add(Editor e){
-        Clip current=e.astraOwner(),prior=pending.remove(e);
+        Preview draft=pending.remove(e);
+        Clip current=e.astraOwner(),prior=draft==null?null:draft.original;
         boolean move=same(current,prior);
         e.clearToolSession();
         if(move)change(e,current,prior.getAppliedFilter(),prior.getFilterIntensity(),prior.astraGrade());

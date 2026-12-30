@@ -52,6 +52,12 @@ def install(root):
 """)
     file=ui/'VideoEditorState.smali'
     data=implement(file.read_text(),editor)
+    # Keep the timeline visible on a filter row tap. Edit explicitly starts
+    # its picker, and addFilterLayerClip starts one for a newly created row.
+    # Leave the ordinary Adjustment row path and selection setup untouched.
+    data=method(data,'selectClip',lambda m:single(m,
+        '    move-object v1, v3\n\n    goto :goto_2\n\n    :cond_4\n    const-string v1, "Adjustment"',
+        '    goto :cond_5\n\n    :cond_4\n    const-string v1, "Adjustment"'))
     data=method(data,'setSelectedClipId',lambda m:start(m,f"""    invoke-virtual {{p0}}, {state}->getSelectedClipId(){s}
     move-result-object v0
     invoke-static {{v0,p1}}, Ljava/util/Objects;->equals({o}{o})Z
@@ -174,6 +180,22 @@ def install(root):
     stack='Lcom/example/astra/FilterStack'
     painter=stack+'$Painter;'
     util=root/'smali_classes6/com/example/utils'
+    # The JSON writer snapshots the three lists before serialization. Keep
+    # unconfirmed picker changes out of both the lists and legacy UI fields.
+    path=util/'ProjectPersistenceManager.smali'
+    def protect(m):
+        rows='Ljava/util/List;'
+        for getter,reg in [('Main',7),('Overlay',8),('Adjustment',12)]:
+            read=f'    invoke-virtual {{v1}}, {state}->get{getter}Clips(){rows}\n\n    move-result-object v{reg}'
+            m=single(m,read,read+f"""
+    invoke-static {{v1,v{reg}}}, {api}->committed({editor}{rows}){rows}
+    move-result-object v{reg}""")
+        for getter,func,kind in [('SelectedFilterName','savedName',s),('FilterIntensity','savedMix','F')]:
+            m=single(m,f'invoke-virtual/range {{p1 .. p1}}, {state}->get{getter}(){kind}',
+                     f'invoke-static/range {{p1 .. p1}}, {api}->{func}({editor}){kind}')
+        return m
+    path.write_text(method(path.read_text(),'buildProjectJsonString',protect))
+
     for kind,iface in [('LayerExportSpec','Source'),('ExportConfig','Config')]:
         path=util/('Media3VideoExporter$'+kind+'.smali')
         path.write_text(implement(path.read_text(),stack+'$'+iface+';'))

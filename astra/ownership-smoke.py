@@ -72,6 +72,60 @@ def expect_apply_lut(nodes):
     tap(nodes,'^Apply$')
     return inspect('saved-grade')
 
+def confirm_export(nodes,expected):
+    """Use the actual export dialog after a cold-open and inspect MediaStore."""
+    def movies():
+        items=shell("find /sdcard/Movies/Glowmation -type f -iname '*.mp4' 2>/dev/null || true")
+        return set(items.splitlines())
+    existing=movies()
+    tap(nodes,'^EXPORT$|^Export icon$')
+    choose=inspect('export-dialog')
+    tap(choose,r"^Quality |^1080[Pp]\s*▾")
+    tap(inspect('resolution-list'),r'^360[Pp]$')
+    form=inspect('output-360')
+    tap(form,r"^FPS |^60\s*▾")
+    tap(inspect('set-rate'),'^120$')
+    high=inspect('set-high')
+    assert has(high,'120fps')
+    buttons=[n for n in high if n.get('text','').lower()=='export' and box(n)[1]>.45*H]
+    assert buttons,'Missing export action on phone'
+    tap([max(buttons,key=lambda n:box(n)[1])],'^Export$')
+    started=inspect('export-confirmation')
+    if any(n.get('text','').casefold()=='export now' for n in started):
+        tap(started,'^Export Now$')
+    output=None
+    for retry in range(45):
+        time.sleep(2)
+        files=movies()-existing
+        if files:
+            assert len(files)==1
+            output=files.pop()
+            break
+        if retry in (3,18,41):
+            state=inspect('encoding-'+str(retry))
+            assert not has(state,'Export Failed') and not has(state,'EXPORT FAILED')
+    assert output,'No output in Movies/Glowmation'
+    time.sleep(2)
+    inspect('finished')
+    name='smoke/confirmed.mp4'
+    adb('pull',output,name)
+    decoder=shutil.which('ffmpeg')
+    if not decoder:
+        import imageio_ffmpeg
+        decoder=imageio_ffmpeg.get_ffmpeg_exe()
+    clip=subprocess.run([decoder,'-hide_banner','-i',name,'-vf',
+        'crop=6:6:iw/2-3:ih/2-3,showinfo','-fps_mode','passthrough','-f','rawvideo',
+        '-pix_fmt','rgb24','-'],check=True,capture_output=True)
+    times=list(map(float,re.findall(r'\bpts_time:\s*([0-9.e+-]+)',clip.stderr.decode(errors='replace'))))
+    print('Real Export button decoded frames and last PTS',len(times),times[-1:],flush=True)
+    assert len(clip.stdout)==120*6*6*3 and len(times)==120,(len(clip.stdout),len(times))
+    for i,t in enumerate(times):
+        assert abs(t-times[0]-i/120)<.0011,(i,t)
+        index=i*108
+        color=tuple(clip.stdout[index:index+3])
+        assert delta(expected,color)<11,('Lost or doubled grade on UI export',i,expected,color)
+    print('Android 15 Export button, 120 frame timestamps and reopened grade against preview passed.',flush=True)
+
 try:
     baseline=encoded("neutral")
     expected=encoded("film")
@@ -123,7 +177,8 @@ try:
     assert any('Filter 1' in n.get('text','') for n in reloaded),'Filter absent after cold loading'
     assert delta(sample(),applied)<5,'Colour changed after cold loading'
     row=select_filter(away('cold-unselected'),'cold-filter')
-    expect_apply_lut(click(row,'Edit','cold-picker'))
+    committed=expect_apply_lut(click(row,'Edit','cold-picker'))
     print("Cold start, project reopen, visual grade, adjustment handles and picker passed.",flush=True)
+    confirm_export(committed,applied)
 finally:
     shell('am','force-stop',pkg)

@@ -18,10 +18,118 @@ public class LayerChecks {
         return Rig.project("layer-test", at, "main", 2, 1, true);
     }
 
+    static class Row implements FilterLayers.Clip, PlaneRender.Preview, PlaneRender.Source, Shots.Source {
+        final String id,kind;
+        String lut;
+        float mix,at,len;
+        boolean hidden;
+        Object params;
+        List<String> targets=List.of();
+        Row(String id,String kind,String lut,float mix,float at,float len) {
+            this.id=id;this.kind=kind;this.lut=lut;this.mix=mix;this.at=at;this.len=len;
+        }
+        public String getAppliedFilter(){return lut;}
+        public float getFilterIntensity(){return mix;}
+        public String getId(){return id;}
+        public String getClipId(){return id;}
+        public String getTrackType(){return kind;}
+        public String getName(){return "Filter "+id;}
+        public Object astraGrade(){return params;}
+        public Row astraCopyGrade(String name,float strength,Object data){
+            Row row=new Row(id,kind,name,strength,at,len);
+            row.params=data;row.hidden=hidden;row.targets=targets;
+            return row;
+        }
+        public boolean isHidden(){return hidden;}
+        public List<String> getTargetLayerIds(){return targets;}
+        public float getStartSecs(){return at;}
+        public float getDurationSecs(){return len;}
+        public void setStartSecs(float a){at=a;}
+        public void setDurationSecs(float d){len=d;}
+    }
+
+    private static void filters(){
+        Row a=new Row("a","main","None",0,0,1);
+        Row b=new Row("b","main","LUT:Vintage Film",80,1,1);
+        Row blue=new Row("blue","adjustment","LUT:Blue Ice",95,.25f,1);
+        Row sunset=new Row("sun","adjustment","LUT:Sunset",72,.75f,1);
+        List<Row> rows=Arrays.asList(sunset,blue);
+        List<String> order=Arrays.asList("clip:sun","clip:blue","clip:a","clip:b");
+        for(int n=0;n<240;n++){
+            Row owner=n<120?a:b;
+            FilterStack stack=FilterStack.collect(owner,rows,order,Set.of(),n/120f);
+            List<String> want=new ArrayList<>();
+            if(n>=120)want.add(b.lut);
+            if(n>=30 && n<150)want.add(blue.lut);
+            if(n>=90 && n<210)want.add(sunset.lut);
+            ok((stack==null?0:stack.size())==want.size());
+            for(int i=0;i<want.size();i++)ok(want.get(i).equals(stack.at(i)));
+        }
+        sunset.targets=List.of("b");
+        ok(FilterStack.collect(a,rows,order,Set.of(),.8f).size()==1);
+        ok(FilterStack.collect(b,rows,order,Set.of(),1f).size()==3);
+        blue.hidden=true;
+        ok(FilterStack.collect(a,rows,order,Set.of(),.8f)==null);
+        ok(FilterStack.collect(b,rows,order,Set.of("adjustment"),1f).size()==1);
+        blue.hidden=false;
+        Row[] current={b};
+        FilterLayers.Editor e=(FilterLayers.Editor)java.lang.reflect.Proxy.newProxyInstance(
+            LayerChecks.class.getClassLoader(),new Class<?>[]{FilterLayers.Editor.class},(who,method,args)->{
+            switch(method.getName()){
+                case "hashCode":return System.identityHashCode(who);
+                case "equals":return who==args[0];
+                case "astraOwner":return current[0];
+                case "getSelectedFilterName":return current[0].lut;
+                case "getFilterIntensity":return current[0].mix;
+                default:throw new AssertionError(method);
+            }
+        });
+        Object original=b.params=new Object();
+        FilterLayers.begin(e);
+        b.lut="LUT:Tokyo Neon"; b.mix=44; b.params=new Object(); b.at=1.1f;
+        FilterLayers.begin(e);
+        List<FilterLayers.Clip> live=Arrays.asList(a,b);
+        List<FilterLayers.Clip> saved=FilterLayers.committed(e,live);
+        ok(saved.get(0)==a && saved.get(1)!=b && saved.get(1).astraGrade()==original);
+        ok(FilterLayers.committed(e,List.of(blue)).get(0)==blue);
+        near(saved.get(1).getStartSecs(),1.1f);
+        ok(saved.get(1).getAppliedFilter().equals("LUT:Vintage Film"));
+        near(saved.get(1).getFilterIntensity(),80);
+        ok(FilterLayers.savedName(e).equals("LUT:Vintage Film"));
+        near(FilterLayers.savedMix(e),80);
+        ok(FilterLayers.name(e).equals("LUT:Tokyo Neon"));
+        FilterLayers.end(e);
+        ok(FilterLayers.committed(e,live)==live);
+        near(FilterLayers.savedMix(e),44);
+        for(int i=0;i<100;i++){
+            Row next=new Row("t"+i,"adjustment","LUT:Blue Ice",75,0,2);
+            List<Row> growing=new ArrayList<>(rows);
+            growing.add(next);
+            rows=growing;
+        }
+        ok(FilterStack.collect(b,rows,order,Set.of(),1.1f).size()==103);
+        System.out.println("Two 120fps owner timelines, overlapping grades, hidden and targeted rows, live autosave and 102 layers passed");
+    }
+
     public static void main(String[] args) {
+        filters();
+        Rig ties=Rig.load("coplanar");
+        Rig.Layer spin=ties.addLayer(true,0);
+        Row leftCard=new Row("left","overlay","None",0,0,2);
+        Row rightCard=new Row("right","overlay","None",0,0,2);
+        ties.plane("left").put(0,new Rig.Key(new float[]{-1000,0,0},false));
+        ties.plane("right").put(0,new Rig.Key(new float[]{1000,0,0},false));
+        for(float angle:new float[]{0,180,360,-360}){
+            spin.track.put(0,new Rig.Key(new float[]{0,0,-5,0,angle},false));
+            for(List<Row> order:List.of(List.of(leftCard,rightCard), List.of(rightCard,leftCard)))
+                for(boolean view:new boolean[]{true,false})
+                    ok(PlaneRender.order(order,"coplanar",0,true,view).equals(order));
+        }
         Rig solo=Rig.load("solo");
+        ok(PlaneRender.backdrop(solo,0,"main","main",false,true));
         Rig.Track obj=solo.plane("plane");
         obj.put(0,new Rig.Key(new float[]{100,-60,5},false));
+        ok(!PlaneRender.backdrop(solo,0,"main","main",false,true));
         for(boolean on:new boolean[]{false,true}){
             float x=Rig.projectPreview("solo",0,"plane",0,0,on);
             float y=Rig.projectLayer("solo",0,"plane",1,0,on);

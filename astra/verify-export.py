@@ -93,6 +93,16 @@ for i in range(60):
         assert hole[2]>160 and hole[0]<95,(i,hole)
 print("60 MP4 frames with near and far halves, reverse tilt, pitch, and transparent holes passed.")
 
+active_view=raw
+raw=subprocess.check_output([decoder,"-v","error","-i","smoke/default-view.mp4","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgb24","-"])
+assert len(raw)==len(active_view)
+for i in range(60):
+    for x,y in ((142,320),(218,320),(180,256),(180,384),(142,285),(218,285)):
+        offset=((i*640+y)*360+x)*3
+        assert distance(rgb(i,x,y),active_view[offset:offset+3])<20,("default camera",i,x,y,rgb(i,x,y))
+del active_view
+print("60 intersecting main and PIP frames agree with and without an identity camera.")
+
 def decode(movie,n):
     data=subprocess.check_output([decoder,"-v","error","-i","smoke/"+movie+".mp4","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgb24","-"])
     assert len(data)==n*640*360*3,(movie,len(data))

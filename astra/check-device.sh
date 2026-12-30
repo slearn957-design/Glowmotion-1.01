@@ -9,8 +9,15 @@ case "$ASTRA_SUITE" in
   camera) adb shell cmd uimode night yes
           python3 astra/camera-smoke.py ;;
   rows) adb shell cmd uimode night yes
-        python3 astra/rows-smoke.py ;;
-  media|playback|photo|overlap|reverse|movie|ownership) adb shell cmd uimode night no
+        python3 astra/rows-smoke.py
+        if test -f smoke/neutral.mp4; then
+            adb shell cmd uimode night no
+            ASTRA_PALETTE=light python3 astra/rows-smoke.py
+        elif grep -Fxq 'Astra 1.5 / complete' astra/VERIFY; then
+            echo 'Missing synthetic video for light timeline test'
+            exit 1
+        fi ;;
+  media|playback|photo|overlap|reverse|movie|turn|ownership) adb shell cmd uimode night no
                         python3 "astra/$ASTRA_SUITE-smoke.py" ;;
   *) exit 2 ;;
 esac

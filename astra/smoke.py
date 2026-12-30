@@ -157,7 +157,7 @@ try:
         shot=adb("exec-out","screencap")
         w,h,fmt,_=struct.unpack_from("<4I",shot)
         assert len(shot)==16+w*h*4 and fmt in (1,2,5),(w,h,fmt,len(shot))
-        tone=0 if os.environ["ASTRA_SUITE"] in ("camera","rows") else 255
+        tone=0 if os.environ["ASTRA_SUITE"] in ("camera","rows") and os.environ.get("ASTRA_PALETTE")!="light" else 255
         for x in (w//32,w//3):
             ix=16+4*(w*(3*h//10)+x)
             rgb=list(shot[ix:ix+3])
