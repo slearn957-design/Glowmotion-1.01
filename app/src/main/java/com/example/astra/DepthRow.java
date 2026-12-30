@@ -301,6 +301,11 @@ public final class DepthRow implements Function1<Context, View> {
                 });
             }
             tabs.setOnClickListener(v->{
+                // Leaving numerical input must not leave the keyboard pushing
+                // the rotation dials over the selected object on the canvas.
+                android.view.inputmethod.InputMethodManager keyboard=
+                    a.getSystemService(android.view.inputmethod.InputMethodManager.class);
+                if(keyboard!=null)keyboard.hideSoftInputFromWindow(tabs.getWindowToken(),0);
                 boolean rotations=fields.getChildAt(1).getVisibility()==VISIBLE;
                 for(int i=0;i<6;i++)fields.getChildAt(i+1).setVisibility((i>=3)==rotations?VISIBLE:GONE);
                 tabs.setText(rotations?"Rotation    •    Position":"Position    •    Rotation");

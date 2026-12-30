@@ -17,6 +17,17 @@ def field(nodes,name,value):
         except ValueError:pass
     raise AssertionError(('input',name,value,text))
 
+def switch(nodes,label):
+    tab=next(n for n in nodes if '•' in n.get('text','') and 'Position' in n.get('text',''))
+    tap([tab],'.+')
+    result=inspect(label)
+    header=next(n for n in result if '•' in n.get('text','') and 'Position' in n.get('text',''))
+    assert tab.get('text')!=header.get('text')
+    top=box(header)[1]
+    print('3D panel starts at',top,'of',H,flush=True)
+    assert top>H*.52,('keyboard still covers preview',top)
+    return result
+
 def extent(points):
     if not points:return None
     x,y=zip(*points)
@@ -27,7 +38,7 @@ def evidence(label):
     # Blue is the stationary second object. The selection should be on the
     # smaller red plane on its left, never across both or over the blue.
     rows=[y for y in range(H//9,round(.55*H)) if blue(rgb(W//2,y))]
-    assert len(rows)>12,(label,'stationary card',len(rows))
+    assert len(rows)>W*.05,(label,'stationary card partially covered',len(rows))
     mid=(rows[0]+rows[-1])//2
     ink=[];handles=[]
     for y in range(mid-W//9,mid+W//9):
@@ -80,8 +91,7 @@ try:
     redMove=exact(add(away('camera-clear'),'SideCard',out/'near.png'),15)
     xyz=click(redMove,'3D Move','position')
     xyz=field(xyz,'X',-round(.56*W))
-    tap(xyz,'^Position.*Rotation$')
-    panel=inspect('angles')
+    panel=switch(xyz,'angles')
     flat=evidence('flat')
     panel=scrub(panel,'Pitch')
     pitched=evidence('pitch')
@@ -90,10 +100,12 @@ try:
     evidence('two axes')
     panel=field(panel,'Pitch',-157.8)
     panel=field(panel,'Yaw',-23.3)
+    panel=switch(panel,'rear-position')
     evidence('rear')
     move=click(panel,'Apply','rotate-saved')
     evidence('saved')
     xyz=field(click(move,'3D Move','move-again'),'X',-round(.40*W))
+    xyz=switch(xyz,'translated-rotation')
     shifted=evidence('translated')
     assert shifted[0]>flat[0]+W*.015,(shifted,flat)
     move=click(xyz,'Cancel','cancel-move')
