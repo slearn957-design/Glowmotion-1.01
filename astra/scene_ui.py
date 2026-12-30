@@ -70,12 +70,20 @@ def exact(nodes,value):
     n=next(n for n in nodes if re.fullmatch(r'[-−]?[0-9]+[.][0-9]{2}',n.get('text','')))
     tap([n],'.+')
     popup=inspect('input-'+str(value))
-    field=next(n for n in popup if 'EditText' in n.get('class',''))
-    tap([field],'.+')
-    shell('input','keyevent','123')
-    for i in field.get('text'):shell('input','keyevent','67')
-    shell('input','text',str(value))
-    tap(inspect('typed-'+str(value)),'^Apply$')
+    for attempt in range(3):
+        field=next(n for n in popup if 'EditText' in n.get('class',''))
+        x,y,r,b=box(field)
+        # Send a single uninterrupted edit, then read the EditText back.
+        # The emulator can surface the launcher watchdog between commands.
+        shell('input tap %d %d && input keyevent 123 67 67 67 67 67 67 67 67 && input text %s' %
+              ((x+r)//2,(y+b)//2,float(value)))
+        popup=inspect('typed-'+str(value)+'-'+str(attempt))
+        actual=next(n.get('text','') for n in popup if 'EditText' in n.get('class',''))
+        try:
+            if float(actual.replace('−','-'))==float(value):break
+        except ValueError:pass
+    else:raise AssertionError(('Keyboard input',value,actual))
+    tap(popup,'^Apply$')
     result=inspect('exact-'+str(value))
     assert has(result,'%.2f'%value),value
     return result

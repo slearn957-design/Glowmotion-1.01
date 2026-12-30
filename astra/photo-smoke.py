@@ -76,7 +76,12 @@ try:
     toolbar(second,'Edit',False)
     reopened=inspect('second-reopened')
     assert has(reopened,'Layer: Filter 2') or has(reopened,'Vintage Film Adjustments')
-    assert has(reopened,'80%'),'Layer strength lost on reselect'
+    if not has(reopened,'Vintage Film Adjustments'):
+        labels=[n.get('content-desc') or n.get('text') for n in reopened]
+        assert 'Selected' in labels[labels.index('Vintage Film filter preview'):labels.index('Cyberpunk Vapor filter preview')]
+        tap(reopened,'^Vintage Film filter preview$')
+        reopened=inspect('strength-on-reopen')
+    assert has(reopened,'Vintage Film Adjustments') and has(reopened,'80%'),'Layer strength lost on reselect'
     print('Two separate filter rows, reselect, selected trim handle and CC strength passed',flush=True)
     print('1080p grayscale chart, HDR and CC filter rendered',flush=True)
 finally:

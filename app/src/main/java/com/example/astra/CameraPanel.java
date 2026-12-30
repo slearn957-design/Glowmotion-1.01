@@ -268,8 +268,13 @@ public final class CameraPanel {
         dialog.show();
         Rect r=new Rect();a.getWindow().getDecorView().getWindowVisibleDisplayFrame(r);
         int h=Math.round(r.height()*.35f);
-        if(timelineTopY>r.top && timelineTopY<r.bottom-dp(a,152))
-            h=Math.min(h,r.bottom-timelineTopY-dp(a,8));
-        w.setLayout(-1,Math.min(h,dp(a,layer.camera?289:235)));
+        // The row begins BELOW the lane heading and its ruler. The dock has
+        // its own ruler, so it can use that band. Keep the player controls
+        // clear, and retain the scroll fallback on short landscape screens.
+        if(timelineTopY>r.top && timelineTopY<r.bottom-dp(a,152)){
+            int heading=dp(a,layer.camera?48:26);
+            h=Math.min(h,r.bottom-timelineTopY+heading);
+        }
+        w.setLayout(-1,Math.min(h,dp(a,layer.camera?260:230)));
     }
 }

@@ -134,6 +134,11 @@ for name in ("video-main","video-pip"):
             expected=(32,240,48) if front else (145,32,216)
             assert distance(q,expected)<42,(name,i,q)
         if name=="video-pip" and 8<=i<16:
-            r=rgb(i,180,108)
+            # PIP bounds use 55% of the short canvas side, then perspective
+            # magnifies by 5/(5-1). The green source marker is at y=150.
+            marker=round(320+(150-320)*.55*5/4)
+            r=rgb(i,180,marker)
             assert distance(r,(32,240,48))<42,(name,i,r)
+            assert max(rgb(i,180,108))<45,(name,i,"wrong PIP scale",rgb(i,180,108))
+            assert distance(rgb(i,24,320),(255,197,16))<40,(name,i,"uncovered main")
     print(name,"decoded video on the front and back of the photo passed.")

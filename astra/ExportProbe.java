@@ -309,6 +309,16 @@ public class ExportProbe {
         data.put(new JSONArray().put("right").put(0).put(false).put(100).put(0).put(0));
         renderRig("group.mp4",data);
     }
+    static void filterReference()throws Exception{
+        layers.clear();keys.clear();order.clear();source=null;
+        duration=1f;fps=24;
+        photo("scope",card(w,h,0xff808080),"main",0,duration,0,0,1);
+        export("neutral.mp4",false);
+        layers.add(defaults("LayerExportSpec",1,"adjustment",2,"scopeLut",3,null,4,"Adjustment",5,0f,6,1f,
+            28,"LUT:Vintage Film",29,80f,52,true));
+        order.add(0,"clip:scopeLut");
+        export("film.mp4",false);
+    }
     static void grade()throws Exception{
         layers.clear();keys.clear();order.clear();source=null;
         duration=2.5f;fps=30;
@@ -347,7 +357,7 @@ public class ExportProbe {
         if(frames!=120)throw new AssertionError("Expected 120 frames, received "+frames);
         System.out.println("Android MediaExtractor verified 120 samples and all 120 timestamps.");
         perspective();
-        crossing(false);crossing(true);grade();sliced();
+        crossing(false);crossing(true);grade();sliced();filterReference();
         directions();groupOrbit();video(false);video(true);
     }
     public static void main(String[] argv){

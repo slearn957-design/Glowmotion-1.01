@@ -37,13 +37,21 @@ try:
     # Keep the samples in the runner workspace only.
     start=time.monotonic()
     seen=['blue']
-    while time.monotonic()-start<5:
-        read=frame()
-        pixel=read(W//2,canvas)
+    n=0
+    while time.monotonic()-start<10:
+        # Read the actual display, transferring only one pixel per sample.
+        # Streaming whole 10 MB images can miss short playback intervals.
+        end=16+4*(canvas*W+W//2+1)
+        rgb=adb('exec-out','screencap | head -c %d | tail -c 4'%end)
+        assert len(rgb)==4,len(rgb)
+        pixel=tuple(rgb[:3])
+        n+=1
         color='blue' if blue(pixel) else 'red' if red(pixel) else None
         if color and color!=seen[-1]:
             seen.append(color)
             if seen==['blue','red','blue']:break
+    print('Playback samples and changes',n,seen,flush=True)
+    if seen!=['blue','red','blue']:inspect('playback-state')
     assert seen==['blue','red','blue'],seen
     assert shell('pidof',pkg)
     print('Real playback and two live main/PIP crossings agreed with the synthetic MP4.',flush=True)

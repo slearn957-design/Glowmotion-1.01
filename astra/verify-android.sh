@@ -5,9 +5,11 @@ set -euo pipefail
 # Select a fixed regression group. The marker is never run as a command.
 case "$(head -n1 astra/VERIFY)" in
     "Astra 1.5 / motion") set -- export overlap movie camera photo ;;
+    "Astra 1.5 / depth") set -- export overlap movie ownership photo camera ;;
+    "Astra 1.5 / editor") set -- export ownership overlap movie photo ;;
     "Astra 1.5 / playback") set -- export movie media playback ;;
     "Astra 1.5 / tools") set -- camera rows photo media playback ;;
-    "Astra 1.5 / complete") set -- export overlap movie rows camera media playback photo ;;
+    "Astra 1.5 / complete") set -- export overlap movie rows camera media playback photo ownership ;;
 esac
 apk="out/Glowmotion Astra 1.5.apk"
 digest=$(sha256sum "$apk" | cut -d' ' -f1)
@@ -15,7 +17,7 @@ checks="${RUNNER_TEMP:-$PWD/out}"
 result=0
 for suite in "$@"; do
     echo "Starting $suite"
-    case "$suite" in export|overlap|movie|camera|media|playback|rows|photo) ;; *) exit 2 ;; esac
+    case "$suite" in export|overlap|movie|camera|media|playback|rows|photo|ownership) ;; *) exit 2 ;; esac
     proof="$checks/astra-${suite}.passed"
     rm -f -- "$proof"
     if bash astra/check-device.sh "$suite" && [[ "$digest" == "$(sha256sum "$apk" | cut -d' ' -f1)" ]]; then

@@ -92,6 +92,14 @@ for path in [theme/'ColorKt.smali',theme/'ThemeConfigKt.smali',bar,me]+[
     s=re.sub(r'0xff(?:ffb749|ffca75|f59e0b|fbbf24|ffd700|facc15|ffbe5d)L','0xff20e0feL',s)
     path.write_text(s)
 
+# Cutout hints, tool outlines and track badges are UI. Leave the
+# separately drawn Sunset colour swatch (0xfffbbf24) unchanged.
+for name,original in [('EditorCanvasViewKt','0xfffacc15L'),('EditorScreenKt','0xffffd700L')]:
+    path=ui/(name+'.smali')
+    s=path.read_text()
+    assert original in s
+    path.write_text(s.replace(original,'0xff20e0feL'))
+
 import filters46
 filters46.install(root)
 
