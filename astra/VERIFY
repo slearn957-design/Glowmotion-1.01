@@ -2,3 +2,4 @@ Astra 1.5 / build 1
 Project selection handles and hit regions with the selected plane. Check live Android 15 editor pixels and encoded frames.
 Dismiss numerical input on tab switch and verify that the full reference card remains visible.
 Handle launcher interruptions during fresh emulator setup without skipping any editor assertion.
+Use screen-side bounds for simultaneous pitch and yaw. Keep crop and pure roll axes.

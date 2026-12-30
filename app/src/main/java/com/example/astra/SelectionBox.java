@@ -10,14 +10,14 @@ public final class SelectionBox {
             float l,float t,float r,float b,boolean crop) {
         float[] matrix=PlaneRender.selectionMatrix(state,id,x,y);
         if(matrix==null)return null; // The flat path has already applied pan/zoom.
-        return bounds(matrix,w,h,x,y,scale,angle,crop?l:0,crop?t:0,crop?r:100,crop?b:100,.25f);
+        return bounds(matrix,w,h,x,y,scale,angle,crop?l:0,crop?t:0,crop?r:100,crop?b:100,false);
     }
 
     public static float[] crop(Shots.State state,boolean overlay,String id,float cw,float ch,
             float w,float h,float x,float y,float scale,float angle) {
         float[] matrix=PlaneRender.selectionMatrix(state,id,x,y);
         if(matrix==null)return null;
-        return bounds(matrix,w,h,x,y,scale,angle,0,0,100,100,.1f);
+        return bounds(matrix,w,h,x,y,scale,angle,0,0,100,100,true);
     }
 
     // No tappable phantom rectangle at the origin for hidden planes.
@@ -26,7 +26,7 @@ public final class SelectionBox {
     }
 
     static float[] bounds(float[] m,float w,float h,float x,float y,float scale,float angle,
-                          float left,float top,float right,float bottom,float minScale) {
+                          float left,float top,float right,float bottom,boolean cropTool) {
         if(!(w>0 && h>0 && scale>0))return hidden();
         double l=w*(Math.max(0,Math.min(left,99))*.01-.5);
         double t=h*(Math.max(0,Math.min(top,99))*.01-.5);
@@ -63,35 +63,33 @@ public final class SelectionBox {
         }
         if(n<6)return hidden();
 
-        // The editor uses a rectangular frame. Fit it tightly to the projected
-        // polygon, including skew and rear views. Prefer the projected local
-        // axes when multiple orientations give the same area.
-        double best=Double.POSITIVE_INFINITY;
-        double ux=1,uy=0,cx=0,cy=0,width=0,height=0;
+        // For perspective, a minimum-area rotated rectangle can suddenly
+        // swap axes as the two tilts change. Its corners then extend far
+        // beyond the pixels. Keep the selection on the screen extrema.
+        // A pure roll and the interactive crop retain their local X axis.
+        double ux=1,uy=0;
+        boolean tilted=Math.abs(m[6])+Math.abs(m[7])>1e-7;
+        if(n==8 && (!tilted || cropTool)){
+            double ex=q[2]-q[0],ey=q[3]-q[1],length=Math.hypot(ex,ey);
+            if(length<1e-7)return hidden();
+            ux=ex/length;
+            uy=ey/length;
+        }
+        double loX=Double.POSITIVE_INFINITY,loY=loX,hiX=-loX,hiY=-loX;
+        double area=0;
         for(int i=0;i<n;i+=2){
             int j=(i+2)%n;
-            double ex=q[j]-q[i],ey=q[j+1]-q[i+1],len=Math.hypot(ex,ey);
-            if(len<1e-7)continue;
-            ex/=len;ey/=len;
-            if(n==8 && (i==2||i==6)){double temp=ex;ex=ey;ey=-temp;}
-            if(i>=4){ex=-ex;ey=-ey;}
-            double loX=Double.POSITIVE_INFINITY,loY=loX,hiX=-loX,hiY=-loX;
-            for(int k=0;k<n;k+=2){
-                double u=q[k]*ex+q[k+1]*ey,v=q[k+1]*ex-q[k]*ey;
-                loX=Math.min(loX,u);hiX=Math.max(hiX,u);
-                loY=Math.min(loY,v);hiY=Math.max(hiY,v);
-            }
-            double area=(hiX-loX)*(hiY-loY);
-            if(area<best*(1-1e-7)){
-                best=area;ux=ex;uy=ey;
-                cx=(loX+hiX)*.5;cy=(loY+hiY)*.5;
-                width=hiX-loX;height=hiY-loY;
-            }
+            area+=q[i]*q[j+1]-q[i+1]*q[j];
+            double u=q[i]*ux+q[i+1]*uy,v=q[i+1]*ux-q[i]*uy;
+            loX=Math.min(loX,u);hiX=Math.max(hiX,u);
+            loY=Math.min(loY,v);hiY=Math.max(hiY,v);
         }
-        if(!Double.isFinite(best)||width<1e-5||height<1e-5)return hidden();
+        double width=hiX-loX,height=hiY-loY;
+        if(!Double.isFinite(area)||Math.abs(area)<1e-6||width<1e-5||height<1e-5)return hidden();
+        double cx=(loX+hiX)*.5,cy=(loY+hiY)*.5;
         // Leave gesture startScale alone. Compensate for the native overlay's
         // own scale exactly once instead of scaling the media a second time.
-        double safe=Math.max(minScale,Math.min(minScale==.25f?4:10,scale));
+        double safe=cropTool?Math.max(.1,Math.min(10,scale)):Math.max(.25,Math.min(4,scale));
         return new float[]{(float)(width/safe),(float)(height/safe),
             (float)(dx+cx*ux-cy*uy),(float)(dy+cx*uy+cy*ux),
             (float)Math.toDegrees(Math.atan2(uy,ux))};

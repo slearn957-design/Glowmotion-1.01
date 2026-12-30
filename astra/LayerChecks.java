@@ -208,6 +208,16 @@ public class LayerChecks {
             ok(SelectionBox.handles(editor,"flat",450,800,180,180,74,4,1,0,0,0,100,100,false)==null);
             checks++;
         }
+        // Two simultaneous dial drags on a 1080x2400 portrait canvas.
+        rig.plane("left").put(0,new Rig.Key(new float[]{-605,0,15,-55.9f,-55.9f,0},false));
+        float[] skew=SelectionBox.handles(editor,"left",727,1292,400,400,0,0,1,0,0,0,100,100,false);
+        near(skew[4],0);
+        ok(skew[0]>120 && skew[0]<134 && skew[1]>52 && skew[1]<63);
+        rig.plane("left").put(0,new Rig.Key(new float[]{0,0,0,0,0,37},false));
+        float[] roll=SelectionBox.handles(editor,"left",727,1292,400,200,0,0,1,0,0,0,100,100,false);
+        near(roll[4],37);
+        near(roll[0],400);
+        near(roll[1],200);
         rig.plane("left").put(0,new Rig.Key(new float[]{0,0,-6,0,0,0},false));
         ok(SelectionBox.crop(editor,true,"left",450,800,180,180,0,0,1,0)[2]<-10000);
         rig.plane("left").put(0,new Rig.Key(new float[]{0,0,0,90,0,0},false));
