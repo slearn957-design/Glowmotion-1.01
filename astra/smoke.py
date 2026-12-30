@@ -10,13 +10,23 @@ def adb(*args, check=True):
 
 def shell(*args): return adb("shell",*args).decode().strip()
 def inspect(name):
-    time.sleep(1.25)
-    shell("uiautomator","dump","/sdcard/tree.xml")
-    xml=shell("cat","/sdcard/tree.xml")
+    # uiautomator waits for idle. Do not read the previous tap's tree if
+    # the phone changes window during a dump or the keyboard is animating.
+    for delay in (.52,.9,1.4):
+        time.sleep(delay)
+        raw=adb('shell','rm -f /sdcard/tree.xml && uiautomator dump /sdcard/tree.xml >/dev/null && cat /sdcard/tree.xml',check=False)
+        xml=raw.decode(errors='replace').strip()
+        if '<hierarchy' not in xml or '</hierarchy>' not in xml:continue
+        xml=xml[xml.index('<hierarchy'):xml.rindex('</hierarchy>')+len('</hierarchy>')]
+        try:
+            nodes=list(ET.fromstring(xml).iter("node"))
+        except ET.ParseError:
+            continue
+        if nodes:break
+    else:raise AssertionError('No fresh accessibility tree for '+name)
     (out/(name+".xml")).write_text(xml)
     # Wait for the current accessibility state before capturing the pixels.
     # Deferred video redraws can otherwise show the previous slider value.
-    nodes=list(ET.fromstring(xml).iter("node"))
     (out/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
     print(name, [n.get('text') or n.get('content-desc') for n in nodes if n.get('text') or n.get('content-desc')][:40],flush=True)
     if any((node.get('text') or '').lower() == 'got it' and node.get('package') in ('android','com.android.systemui') for node in nodes):

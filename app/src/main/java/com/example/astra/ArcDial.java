@@ -6,6 +6,7 @@ import android.graphics.Paint;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.widget.SeekBar;
+import java.util.function.Supplier;
 
 /** A curved continuous control. Tap for an absolute position, drag to
  * scrub from the current value, slide above the arc for fine control. */
@@ -17,6 +18,13 @@ final class ArcDial extends SeekBar {
     private boolean scrub;
     private OnSeekBarChangeListener listener;
     private int initial;
+    private int finger=-1;
+    private Supplier<Runnable> snapshot;
+    private Runnable rollback;
+
+    // A drag can create an interpolated key. Restoring only the progress
+    // would leave that key behind and could round the value of an old one.
+    void onGestureStart(Supplier<Runnable> state) { snapshot=state; }
 
     ArcDial(Context context) {
         super(context);
@@ -36,6 +44,7 @@ final class ArcDial extends SeekBar {
 
     @Override protected void onDraw(Canvas c) {
         float width=getWidth(), height=getHeight();
+        if(width<=8*dp || height<=0)return;
         float cx=width*.5f, ry=height*.33f;
         float radius=Math.max(width*.61f,1);
         float halfAngle=(float)Math.asin((width*.5f-4*dp)/radius);
@@ -72,34 +81,61 @@ final class ArcDial extends SeekBar {
         invalidate();
     }
 
-    @Override public boolean onTouchEvent(MotionEvent event) {
-        if(!isEnabled())return false;
-        float x=event.getX(), w=Math.max(1,getWidth()-8*dp);
-        switch(event.getActionMasked()){
-            case MotionEvent.ACTION_DOWN:
-                initial=getProgress();
-                progress=initial; last=down=x; scrub=false;
-                setPressed(true);
-                getParent().requestDisallowInterceptTouchEvent(true);
-                if(listener!=null)listener.onStartTrackingTouch(this);
-                return true;
-            case MotionEvent.ACTION_MOVE:
-                if(!scrub && Math.abs(x-down)<=slop)return true;
-                scrub=true;
-                float precision=1+Math.max(0,-event.getY())/(10*dp);
-                progress=Math.max(0,Math.min(getMax(),progress+(x-last)*getMax()/w/precision));
-                last=x;
-                userValue(Math.round(progress));
-                return true;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                if(event.getActionMasked()==MotionEvent.ACTION_CANCEL) userValue(initial);
-                else if(!scrub){userValue(Math.round((x-4*dp)*getMax()/w));performClick();}
-                setPressed(false);
-                getParent().requestDisallowInterceptTouchEvent(false);
-                if(listener!=null)listener.onStopTrackingTouch(this);
-                return true;
-            default:return true;
+    private void finish(boolean cancel) {
+        if(finger<0)return;
+        finger=-1;
+        Runnable restore=rollback;
+        rollback=null;
+        setPressed(false);
+        if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);
+        if(cancel){
+            setProgress(initial);
+            if(restore!=null)restore.run();
         }
+        if(listener!=null)listener.onStopTrackingTouch(this);
+    }
+
+    @Override protected void onDetachedFromWindow(){
+        finish(true);
+        super.onDetachedFromWindow();
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if(!isEnabled()){finish(true);return false;}
+        int action=event.getActionMasked();
+        if(action==MotionEvent.ACTION_DOWN){
+            finish(true);
+            finger=event.getPointerId(0);
+            initial=getProgress();
+            progress=initial; last=down=event.getX(); scrub=false;
+            rollback=snapshot==null?null:snapshot.get();
+            setPressed(true);
+            if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(true);
+            if(listener!=null)listener.onStartTrackingTouch(this);
+            return true;
+        }
+        if(finger<0)return true;
+        int index=event.findPointerIndex(finger);
+        if(action==MotionEvent.ACTION_CANCEL || index<0) {
+            finish(true);
+            return true;
+        }
+        // Another finger must never take over a zoom/rotation drag.
+        boolean lifted=action==MotionEvent.ACTION_POINTER_UP && event.getActionIndex()==index;
+        boolean end=lifted||action==MotionEvent.ACTION_UP;
+        if(action!=MotionEvent.ACTION_MOVE && !end)return true;
+        float x=event.getX(index),w=Math.max(1,getWidth()-8*dp);
+        if(!scrub && Math.abs(x-down)>slop)scrub=true;
+        if(scrub) {
+            float precision=1+Math.max(0,-event.getY(index))/(10*dp);
+            progress=Math.max(0,Math.min(getMax(),progress+(x-last)*getMax()/w/precision));
+            last=x;
+            userValue(Math.round(progress));
+        }else if(end && !lifted){
+            userValue(Math.round((x-4*dp)*getMax()/w));
+            performClick();
+        }
+        if(end)finish((scrub&&getProgress()==initial)||(lifted&&!scrub));
+        return true;
     }
 }

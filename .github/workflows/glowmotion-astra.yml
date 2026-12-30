@@ -10,9 +10,13 @@ permissions:
 
 jobs:
   package:
-    if: github.ref == 'refs/heads/glowmotion-astra-1.0'
+    if: github.repository == 'slearn957-design/Glowmotion-1.01' && github.ref == 'refs/heads/glowmotion-astra-1.0'
     runs-on: ubuntu-latest
-    timeout-minutes: 38
+    timeout-minutes: 66
+    outputs:
+      ready: ${{ steps.window.outputs.ready }}
+      digest: ${{ steps.window.outputs.digest }}
+      signer: ${{ steps.window.outputs.signer }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -25,7 +29,10 @@ jobs:
         with:
           packages: 'platform-tools build-tools;36.0.0 platforms;android-36'
       - name: Build and check the ARM64 APK
-        run: bash astra/build.sh
+        run: |
+          bash astra/release46.sh check-window
+          bash astra/build.sh
+          sha256sum 'out/Glowmotion Astra 1.5.apk' | cut -d' ' -f1 > "$RUNNER_TEMP/astra-built.sha256"
       - uses: android-actions/setup-android@v3
         with:
           packages: 'emulator'
@@ -42,3 +49,39 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: bash astra/verify-android.sh export overlap rows photo
+      - name: Check signing, digest and authorized publication time
+        id: window
+        if: github.event_name == 'push' && github.event.head_commit.message == 'Verify Astra 1.5 B46 for timed publication'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash astra/release46.sh stage
+      - uses: actions/upload-artifact@v4
+        if: steps.window.outputs.ready == 'true'
+        with:
+          name: tested-b46
+          path: tested/Glowmotion.Astra.1.5.b46.apk
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    concurrency: glowmotion-b46-verified-publication
+    needs: package
+    if: needs.package.outputs.ready == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-b46
+          path: tested
+      - name: Publish once and verify the signed build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER: ${{ needs.package.outputs.signer }}
+          DIGEST: ${{ needs.package.outputs.digest }}
+        run: bash astra/release46.sh publish

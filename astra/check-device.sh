@@ -17,7 +17,10 @@ case "$ASTRA_SUITE" in
             echo 'Missing synthetic video for light timeline test'
             exit 1
         fi ;;
-  media|playback|photo|overlap|reverse|movie|turn|ownership) adb shell cmd uimode night no
+  movie) adb shell cmd uimode night no
+         python3 astra/movie-smoke.py
+         ASTRA_VIDEO_PIP=1 python3 astra/movie-smoke.py ;;
+  media|playback|photo|overlap|reverse|turn|ownership) adb shell cmd uimode night no
                         python3 "astra/$ASTRA_SUITE-smoke.py" ;;
   *) exit 2 ;;
 esac

@@ -17,6 +17,11 @@ def both_directions(nodes,prefix):
     assert has(keyed,'− Key')
     away=click(keyed,'▶',prefix+'-next-frame')
     assert has(away,'+ Key')
+    assert has(away,'0.017s')
+    second=click(away,'▶',prefix+'-two-frames')
+    assert has(second,'0.033s'),'Rounding each 60 fps step accumulates a millisecond error'
+    away=click(second,'◀',prefix+'-reverse-frame')
+    assert has(away,'0.017s') and has(away,'+ Key')
     away=click(away,'Apply',prefix+'-away')
     diamond(away,False)
     move=click(away,'Move',prefix+'-reopen')

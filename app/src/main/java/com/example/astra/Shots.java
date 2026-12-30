@@ -219,6 +219,7 @@ public final class Shots {
 
     private static void freeView(Activity a, State editor, Rig rig) {
         LinearLayout values = new LinearLayout(a);
+        values.setMotionEventSplittingEnabled(false);
         values.setOrientation(LinearLayout.VERTICAL);
         values.setPadding(dp(a,18),0,dp(a,18),0);
         ScenePose before=rig.editView;
@@ -244,6 +245,7 @@ public final class Shots {
             TextView label=new TextView(a);
             label.setTextColor(ink());
             Runnable refresh=()->label.setText(String.format(Locale.ROOT,"%s  %.1f°",name,(bar.getProgress()-zero)*.1f));
+            bar.onGestureStart(()->()->{refresh.run();preview.run();});
             refresh.run();
             label.setOnLongClickListener(v->{bar.setProgress(zero);refresh.run();preview.run();return true;});
             row.addView(label,new LinearLayout.LayoutParams(dp(a,118),-1));

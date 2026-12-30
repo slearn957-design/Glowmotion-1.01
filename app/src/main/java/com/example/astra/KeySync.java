@@ -7,6 +7,34 @@ public final class KeySync {
     private KeySync() {}
     static final float[] DEFAULT_CAMERA = {0, 0, -5, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
+    // Rounding a single frame to ms and adding it repeatedly drifts by
+    // 40 ms/s at 120 fps. Round the destination, never a frame duration.
+    // Keep exact off-grid seeks reversible and recover the project grid
+    // when a user closes and reopens Move between two steps.
+    static final class FrameSteps {
+        private int last=-1, rate, origin;
+        private long number;
+        int next(int ms,int start,int fps,int direction) {
+            if(fps<=0 || fps>120)fps=60;
+            if(ms!=last || fps!=rate) {
+                rate=fps;
+                origin=0;
+                number=Math.round((long)ms*rate/1000d);
+                if(position()!=ms) {
+                    origin=start;
+                    number=Math.round((ms-(long)start)*rate/1000d);
+                    if(position()!=ms){origin=ms;number=0;}
+                }
+            }
+            number+=direction;
+            last=position();
+            return last;
+        }
+        private int position(){
+            return (int)Math.min(Integer.MAX_VALUE,origin+Math.round(number*1000d/rate));
+        }
+    }
+
     static Rig.Layer selected(Rig r, String type) {
         int i=r.selectedIndex;
         if (i<0 || i>=r.layers.size()) return null;
@@ -264,6 +292,9 @@ public final class KeySync {
         e.saveHistorySnapshot(action);
         if (prior!=e.getUndoStack()) attachLast(e,change);
     }
+    static boolean unchanged(Rig.Key a,Rig.Key b) {
+        return a==b || (a!=null && b!=null && a.jump==b.jump && Arrays.equals(a.p,b.p));
+    }
     static void apply(Shots.State e,Rig r,Rig.Layer l,Rig.Track before) {
         Change change=new Change(r,true);
         synchronized(r) {
@@ -271,7 +302,7 @@ public final class KeySync {
             times.addAll(l.track.keySet());
             for (int t:times) {
                 Rig.Key a=before.get(t), b=l.track.get(t);
-                if (a==b || (a!=null && b!=null && a.jump==b.jump && Arrays.equals(a.p,b.p))) continue;
+                if (unchanged(a,b)) continue;
                 change.recall(l.track,t,a);
             }
         }

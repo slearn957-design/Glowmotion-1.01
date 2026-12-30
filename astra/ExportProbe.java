@@ -93,6 +93,51 @@ public class ExportProbe {
     static Bitmap card(int w,int h,int argb){
         Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);b.eraseColor(argb);return b;
     }
+    private static void touch(android.widget.SeekBar dial,int type,float... xs) {
+        android.view.MotionEvent.PointerProperties[] props=new android.view.MotionEvent.PointerProperties[xs.length];
+        android.view.MotionEvent.PointerCoords[] coords=new android.view.MotionEvent.PointerCoords[xs.length];
+        for(int i=0;i<xs.length;i++) {
+            props[i]=new android.view.MotionEvent.PointerProperties();
+            props[i].id=i;
+            props[i].toolType=android.view.MotionEvent.TOOL_TYPE_FINGER;
+            coords[i]=new android.view.MotionEvent.PointerCoords();
+            coords[i].x=xs[i];coords[i].y=25;coords[i].pressure=1;coords[i].size=1;
+        }
+        android.view.MotionEvent e=android.view.MotionEvent.obtain(1,android.os.SystemClock.uptimeMillis(),
+            type,xs.length,props,coords,0,0,1,1,0,0,android.view.InputDevice.SOURCE_TOUCHSCREEN,0);
+        try{dial.onTouchEvent(e);}finally{e.recycle();}
+    }
+    // Dispatch the same inputs to the signed dial, including a second finger
+    // remaining on screen after the finger controlling the slider lifts.
+    static void checkDial()throws Exception {
+        Class<?> cls=Class.forName("com.example.astra.ArcDial");
+        Constructor<?> ctor=cls.getDeclaredConstructor(Context.class);ctor.setAccessible(true);
+        android.widget.SeekBar bar=(android.widget.SeekBar)ctor.newInstance(ctx);
+        bar.layout(0,0,800,96);bar.setMax(1000);bar.setProgress(500);
+        int[] counters=new int[4];
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(android.widget.SeekBar b){counters[0]++;}
+            public void onProgressChanged(android.widget.SeekBar b,int n,boolean user){if(user)counters[1]++;}
+            public void onStopTrackingTouch(android.widget.SeekBar b){counters[2]++;}
+        });
+        Method start=cls.getDeclaredMethod("onGestureStart",java.util.function.Supplier.class);
+        start.setAccessible(true);
+        start.invoke(bar,(java.util.function.Supplier<Runnable>)()->()->counters[3]++);
+        touch(bar,android.view.MotionEvent.ACTION_DOWN,320);touch(bar,android.view.MotionEvent.ACTION_MOVE,530);touch(bar,android.view.MotionEvent.ACTION_CANCEL,530);
+        if(bar.getProgress()!=500||!Arrays.equals(counters,new int[]{1,1,1,1}))
+            throw new AssertionError("Cancel events "+Arrays.toString(counters));
+        touch(bar,android.view.MotionEvent.ACTION_DOWN,320);touch(bar,android.view.MotionEvent.ACTION_MOVE,510);
+        int before=bar.getProgress();
+        touch(bar,android.view.MotionEvent.ACTION_POINTER_DOWN|(1<<android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT),510,60);
+        touch(bar,android.view.MotionEvent.ACTION_POINTER_UP,510,60);
+        touch(bar,android.view.MotionEvent.ACTION_MOVE,750);touch(bar,android.view.MotionEvent.ACTION_UP,750);
+        if(before<=500||bar.getProgress()!=before||!Arrays.equals(counters,new int[]{2,2,2,1}))
+            throw new AssertionError("Unexpected touch transfer "+Arrays.toString(counters));
+        touch(bar,android.view.MotionEvent.ACTION_DOWN,540);touch(bar,android.view.MotionEvent.ACTION_MOVE,320);touch(bar,android.view.MotionEvent.ACTION_UP,540);
+        if(bar.getProgress()!=before||counters[2]!=3||counters[3]!=2)
+            throw new AssertionError("Return to origin");
+        System.out.println("Signed ArcDial cancelled drag, touch handoff and return to origin passed");
+    }
     // Measure the same view that draws the Camera and Null rows.
     static void checkRuler(Object editor)throws Exception{
         Class<?> ui=editor.getClass();
@@ -350,6 +395,16 @@ public class ExportProbe {
         Method tint=painter.getClass().getMethod("astraTint",Canvas.class,float.class,float.class,String.class,float.class);
         Bitmap reference=card(w,h,0xff808080);
         Canvas canvas=new Canvas(reference);
+        // Exercise the signed preview's actual blend as well as the independent
+        // expected order. Both sides of the cut must agree with the MP4.
+        Class<?> stack=Class.forName("com.example.astra.FilterStack");
+        Method collect=stack.getDeclaredMethod("collect",Class.forName("com.example.astra.FilterLayers$Grade"),
+                List.class,List.class,Set.class,float.class);
+        Method apply=stack.getDeclaredMethod("apply",Class.forName("com.example.astra.FilterStack$Painter"),
+                Canvas.class,float.class,float.class);
+        collect.setAccessible(true);apply.setAccessible(true);
+        Bitmap preview=card(w,h,0xff808080);
+        Canvas screen=new Canvas(preview);
         try(PrintWriter out=new PrintWriter(new File(root,"tints.txt"))){
             for(int frame=0;frame<48;frame++){
                 reference.eraseColor(0xff808080);
@@ -357,9 +412,16 @@ public class ExportProbe {
                 if(frame>=6&&frame<30)tint.invoke(painter,canvas,(float)w,(float)h,"LUT:Blue Ice",95f);
                 if(frame>=18&&frame<42)tint.invoke(painter,canvas,(float)w,(float)h,"LUT:Sunset",72f);
                 int color=reference.getPixel(w/2,h/2);
-                out.println(Color.red(color)+" "+Color.green(color)+" "+Color.blue(color));
+                preview.eraseColor(0xff808080);
+                Object actual=collect.invoke(null,layers.get(frame<24?0:1),layers,order,Collections.emptySet(),frame/24f);
+                if(actual!=null)apply.invoke(actual,painter,screen,(float)w,(float)h);
+                int live=preview.getPixel(w/2,h/2);
+                for(int shift:new int[]{0,8,16})if(Math.abs(((live>>shift)&255)-((color>>shift)&255))>4)
+                    throw new AssertionError("Preview layer stacking at frame "+frame);
+                out.println(Color.red(live)+" "+Color.green(live)+" "+Color.blue(live));
             }
         }
+        System.out.println("Signed preview stack matched both LUT owners through the cut on all 48 frames");
     }
     static void grade()throws Exception{
         layers.clear();keys.clear();order.clear();source=null;
@@ -401,6 +463,7 @@ public class ExportProbe {
         perspective();
         crossing(false);crossing(true);grade();sliced();filterReference();
         directions();groupOrbit();video(false);video(true);twoClips();
+        checkDial();
     }
     public static void main(String[] argv){
         try{run();System.exit(0);}catch(Throwable e){e.printStackTrace();System.exit(1);}

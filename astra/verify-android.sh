@@ -11,7 +11,7 @@ case "$(head -n1 astra/VERIFY)" in
     "Astra 1.5 / editor") set -- export ownership overlap movie photo ;;
     "Astra 1.5 / playback") set -- export movie media playback ;;
     "Astra 1.5 / tools") set -- camera rows photo media playback ;;
-    "Astra 1.5 / complete") set -- export overlap reverse movie rows camera media playback photo ownership turn ;;
+    "Astra 1.5 / complete") set -- export ownership media turn overlap reverse movie rows camera playback photo ;;
 esac
 apk="out/Glowmotion Astra 1.5.apk"
 digest=$(sha256sum "$apk" | cut -d' ' -f1)

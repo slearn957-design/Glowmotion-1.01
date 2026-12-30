@@ -24,6 +24,17 @@ public final class Rig {
     }
 
     static class Track extends TreeMap<Integer, Key> {
+        /** Restore a single edit instant, including the absence of a key. */
+        Runnable restorePoint(Rig owner,int ms) {
+            final Key previous;
+            synchronized(owner){previous=get(ms);}
+            return ()->{
+                synchronized(owner){
+                    if(previous==null)remove(ms);
+                    else put(ms,previous);
+                }
+            };
+        }
         float at(int ms, int axis) {
             if (isEmpty()) return 0;
             Map.Entry<Integer, Key> a = floorEntry(ms), b = ceilingEntry(ms);
@@ -222,8 +233,13 @@ public final class Rig {
         Layer dup=new Layer(src.camera,src.camera?nextCam++:nextNull++,new Track());
         dup.start=a; dup.end=b;
         dup.members.addAll(src.members);
-        for(Map.Entry<Integer,Key> e:src.track.entrySet())
-            dup.track.put(e.getKey()+len,new Key(e.getValue().p,e.getValue().jump));
+        for(Map.Entry<Integer,Key> e:src.track.entrySet()) {
+            long shifted=(long)e.getKey()+len;
+            if(shifted<END)dup.track.put((int)shifted,new Key(e.getValue().p,e.getValue().jump));
+        }
+        // A legacy open-ended source follows project duration. Freeze it
+        // before the copy extends that duration, only after fits succeeds.
+        src.end=a;
         layers.add(index+1,dup);
         if (src.camera) copyCameraParents(src, dup);
         configured=true;
@@ -301,6 +317,20 @@ public final class Rig {
     private final Track identity = new Track();
     final Map<String, Track> planes = new LinkedHashMap<>();
 
+    synchronized Runnable restorePlanePoint(String id,int ms) {
+        Track original=planes.get(id);
+        if(original!=null)return original.restorePoint(this,ms);
+        // A cancelled first drag must not create a plane or alter depth ties.
+        return ()->{
+            synchronized(this) {
+                Track added=planes.get(id);
+                if(added==null)return;
+                added.remove(ms);
+                if(added.isEmpty())planes.remove(id);
+            }
+        };
+    }
+
     synchronized Track plane(String key) {
         return planes.computeIfAbsent(key, k -> new Track());
     }
@@ -332,9 +362,11 @@ public final class Rig {
     }
 
     synchronized void read(JSONArray all) throws JSONException {
+        boolean hasLayerBlock=false;
         for (int i = 0; i < all.length(); i++) {
             JSONArray v = all.getJSONArray(i);
             if (v.opt(0) instanceof Boolean) {
+                hasLayerBlock=true;
                 clearLayers();
                 configured = true;
                 for (int j = 1; j < v.length(); j++) {
@@ -359,8 +391,14 @@ public final class Rig {
             } else {
                 Track tr = v.get(0) instanceof String ? plane(v.getString(0)) : tracks[v.getInt(0)];
                 readKey(v, tr, 1);
-                if (tr == tracks[0] || tr == tracks[1]) configured = true;
             }
+        }
+        // The original flat JSON used indices 0 and 1 for Camera and Null.
+        // Marking it configured without restoring the layers hides its keys
+        // and drops them on the next save. Never add empty companion rows.
+        if(!hasLayerBlock && layers.isEmpty()) {
+            if(!tracks[0].isEmpty())addLayer(true,0);
+            if(!tracks[1].isEmpty())addLayer(false,0);
         }
     }
 

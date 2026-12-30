@@ -111,8 +111,69 @@ public class LayerChecks {
         System.out.println("Two 120fps owner timelines, overlapping grades, hidden and targeted rows, live autosave and 102 layers passed");
     }
 
+    static void cancelledDrags() {
+        Rig rig=Rig.load("cancelled-dial");
+        Runnable empty=rig.restorePlanePoint("unkeyed",33);
+        ok(!rig.planes.containsKey("unkeyed"));
+        rig.plane("unkeyed").put(33,new Rig.Key(new float[]{0,0,0},false));
+        empty.run();
+        ok(!rig.planes.containsKey("unkeyed"));
+        Runnable second=rig.restorePlanePoint("parallel",33);
+        rig.plane("parallel").put(33,new Rig.Key(new float[]{0,0,0},false));
+        rig.plane("parallel").put(66,new Rig.Key(new float[]{0,0,1},false));
+        second.run();
+        ok(!rig.plane("parallel").containsKey(33)&&rig.plane("parallel").containsKey(66));
+        Rig.Layer camera=rig.addLayer(true,0);
+        Rig.Layer group=rig.addLayer(false,0);
+        for(Rig.Track track:List.of(camera.track,group.track,rig.plane("image"))) {
+            float[] a=new float[Rig.AXES];
+            a[2]=-1.655f;
+            a[4]=32.54321f;
+            a[Rig.LENS]=.231234f;
+            Rig.Key original=new Rig.Key(a,true);
+            track.put(160,original);
+            track.put(171,new Rig.Key(new float[]{0,0,1,45,90,0},false));
+            float[] interpolated=track.pose(165);
+            Runnable undo=track.restorePoint(rig,165);
+            for(int step=0;step<25;step++)track.put(165,new Rig.Key(new float[]{step},false));
+            ok(track.containsKey(165));
+            undo.run();
+            ok(!track.containsKey(165));
+            ok(Arrays.equals(interpolated,track.pose(165)));
+            Runnable restore=track.restorePoint(rig,160);
+            track.put(160,new Rig.Key(new float[]{5,8,0},false));
+            Rig.Key adjacent=new Rig.Key(new float[]{40,0,0},false);
+            track.put(171,adjacent);
+            restore.run();
+            ok(track.get(160)==original && track.get(160).jump);
+            ok(Arrays.equals(a,track.get(160).p));
+            ok(track.get(171)==adjacent);
+        }
+        System.out.println("Cancelled Camera, Null and image dials preserve fractional keys, interpolation and cuts");
+    }
     public static void main(String[] args) {
+        cancelledDrags();
         filters();
+        // Older projects use the sentinel end "until the project ends".
+        // Duplicate extends the project, so the first owner must stop at
+        // the previous duration instead of following the new tail.
+        for(boolean camera:new boolean[]{true,false}){
+            Rig open=new Rig();
+            Rig.Layer first=open.addLayer(camera,250);
+            if(!camera)ok(open.assign(first,"card",true));
+            first.track.put(250,new Rig.Key(new float[]{5,2,1},false));
+            ok(open.duplicateLayer(0,1250)==1);
+            Rig.Layer copy=open.layers.get(1);
+            if(first.active(copy.start))throw new AssertionError("Two active owners at duplicate boundary: "+first.label());
+            ok(first.active(1249)&&copy.active(1250)&&!copy.active(2250));
+            ok(copy.track.containsKey(1250));
+            ok(!open.trim(first,250,1251,2250));
+            if(camera)ok(open.cameraAt(1250)==copy);
+            else {
+                ok(open.parentAt(1249,"card")==first.track);
+                ok(open.parentAt(1250,"card")==copy.track);
+            }
+        }
         Rig ties=Rig.load("coplanar");
         Rig.Layer spin=ties.addLayer(true,0);
         Row leftCard=new Row("left","overlay","None",0,0,2);

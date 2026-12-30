@@ -85,10 +85,23 @@ try:
     w,h=map(int,re.findall(r'\d+',shell("wm","size"))[-2:])
     shell("input","tap",str(w//2),str(int(h*.164)))
     choices=inspect("toolbar")
-    for i in range(4):
-        if any(n.get("text")=="Filter" for n in choices): break
-        shell("input","swipe",str(int(.88*w)),str(int(.934*h)),str(int(.18*w)),str(int(.934*h)),"440")
+    # Swipe across the actual tool labels. The compact timeline extends
+    # below 93% height on the Pixel 6 and can otherwise consume the gesture.
+    from scene_ui import box,has
+    def clock(nodes):
+        return next(n.get("text") for n in nodes if re.fullmatch(r"\d+:\d+\.\d+",n.get("text","")))
+    start=clock(choices)
+    for i in range(6):
+        if has(choices,'Filter'):break
+        tools=[n for n in choices if n.get('text') and box(n)[1]>h*.9]
+        anchor=max(tools,key=lambda n:box(n)[1])
+        _,top,_,bottom=box(anchor)
+        y=str((top+bottom)//2)
+        late=any(has(choices,name) for name in ('Motion Track','Replace','Auto CC'))
+        l,r=(.29,.73) if late else (.73,.29)
+        shell("input","swipe",str(int(l*w)),y,str(int(r*w)),y,"590")
         choices=inspect("toolbar-"+str(i))
+        assert clock(choices)==start,'Tool swipe changed the playhead'
     tap(choices,"^Filter$")
     filters=inspect("filter-preview")
     tap(filters,r"^CC\s*4$|^ROS. HDR$|^DARK$")

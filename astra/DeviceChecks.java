@@ -261,6 +261,25 @@ public class DeviceChecks {
         close((float)projection.invoke(null,"reopened",1.7f,"other",2,1f,true),1f);
         close((float)projection.invoke(null,"reopened",1.7f,"clip1",0,0f,true),10f);
         System.out.println("Camera cuts, exclusive grouped transforms, depth, jump and reopen passed");
+        // Legacy six-axis arrays, without a layer block. Include just one
+        // camera and one photo. A second save must not create an empty Null.
+        Object legacy=load.invoke(null,"legacy-test");
+        Object oldKeys=json.getClass().getConstructor(String.class).newInstance(
+            "[[0,0,false,0,0,-2.5,0,0,0],[\"card\",0,false,10,0,0,0,0,0]]");
+        read.invoke(legacy,oldKeys);
+        if(((List<?>)list.get(legacy)).size()!=1)throw new AssertionError("Unexpected legacy layer count");
+        close((float)projection.invoke(null,"legacy-test",0f,"card",2,1f,true),2f);
+        Method duplicate=rig.getDeclaredMethod("duplicateLayer",int.class,int.class);
+        duplicate.setAccessible(true);
+        if((int)duplicate.invoke(legacy,0,1250)!=1)throw new AssertionError("Legacy camera duplicate");
+        Object savedLegacy=load.invoke(null,"saved-legacy-test");
+        read.invoke(savedLegacy,encode.invoke(legacy));
+        if(((List<?>)list.get(savedLegacy)).size()!=2)throw new AssertionError("Legacy duplicate disappeared");
+        for(float when:new float[]{0,1.249f,1.250f,2.499f}){
+            close((float)projection.invoke(null,"saved-legacy-test",when,"card",2,1f,true),2f);
+            close((float)projection.invoke(null,"saved-legacy-test",when,"card",0,0f,true),10f);
+        }
+        System.out.println("Six-axis project and open-ended camera duplication survived a second load");
         // Guard against falling through to the media delete callback.
         Object sheet=Class.forName(ui+"VideoEditorState").getConstructor().newInstance();
         call(sheet,"setProjectId","commands");

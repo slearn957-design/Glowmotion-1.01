@@ -42,8 +42,16 @@ public final class DepthRow implements Function1<Context, View> {
         Draft draft = drafts.remove(editor);
         if (draft == null) return;
         KeySync.Change change=new KeySync.Change(draft.rig,entry==null);
-        draft.before.forEach((id,keys)->keys.forEach((ms,key)->
-            change.recall(draft.rig.plane(id),ms,key)));
+        synchronized(draft.rig) {
+            draft.before.forEach((id,keys)->{
+                Rig.Track track=draft.rig.planes.get(id);
+                if(track==null)return;
+                keys.forEach((ms,key)->{
+                    if(!KeySync.unchanged(key,track.get(ms)))change.recall(track,ms,key);
+                });
+            });
+        }
+        if(change.values.isEmpty())return;
         if (entry!=null) change.attach(entry);
         else KeySync.record((Shots.State)editor,change,"Move");
         draft.rig.save(draft.projectId);
@@ -54,7 +62,8 @@ public final class DepthRow implements Function1<Context, View> {
         if (draft == null) return;
         synchronized (draft.rig) {
             draft.before.forEach((clipId, keys) -> {
-                Rig.Track track = draft.rig.plane(clipId);
+                Rig.Track track = draft.rig.planes.get(clipId);
+                if(track==null)return;
                 keys.forEach((time, key) -> {
                     if (key == null) track.remove(time);
                     else track.put(time, key);
@@ -82,7 +91,7 @@ public final class DepthRow implements Function1<Context, View> {
 
     private static final class Controls extends LinearLayout {
         private final TextView value;
-        private final SeekBar slider;
+        private final ArcDial slider;
         private final TextView rotation;
         private Object editor;
         private Rig rig;
@@ -94,6 +103,7 @@ public final class DepthRow implements Function1<Context, View> {
 
         Controls(Context context) {
             super(context);
+            setMotionEventSplittingEnabled(false);
             // A wrap-content AndroidView measures a weighted SeekBar at its
             // intrinsic width, which leaves almost no travel after padding.
             setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
@@ -106,6 +116,13 @@ public final class DepthRow implements Function1<Context, View> {
             addView(label, new LayoutParams(Studio.dp(context, 72), -2));
 
             slider = new ArcDial(context);
+            slider.onGestureStart(()->{
+                final Runnable restore=pointUndo();
+                return ()->{
+                    restore.run();
+                    display(slider.getProgress()+MIN_Z);
+                };
+            });
             slider.setContentDescription("Z Position");
             slider.setMax(MAX_Z - MIN_Z);
             ColorStateList accent = ColorStateList.valueOf(Shots.CYAN);
@@ -164,6 +181,12 @@ public final class DepthRow implements Function1<Context, View> {
             });
         }
 
+        private Runnable pointUndo() {
+            final Object target=editor;
+            Runnable restore=rig.restorePlanePoint(clipId,time);
+            return ()->{restore.run();Studio.get(target,"astraRefresh");};
+        }
+
         private void setDepth(int depth) {
             float[] pose = getPose();
             pose[2] = depth / 100f;
@@ -196,15 +219,16 @@ public final class DepthRow implements Function1<Context, View> {
             final String selected=clipId;
             final int ms=time;
             final Rig scene=rig;
-            final Rig.Key saved;
-            synchronized(scene) { saved=scene.plane(selected).get(ms); }
+            final Runnable undoDialog=scene.restorePlanePoint(selected,ms);
             final float[] pose=getPose();
+            final float[] initial=pose.clone();
             final String[] names={"X","Y","Z","Pitch","Yaw","Roll"};
             final int[] low={-6000,-6000,MIN_Z,-3600,-3600,-3600};
             final int[] high={6000,6000,MAX_Z,3600,3600,3600};
             final int[] unit={1,1,100,10,10,10};
             boolean[] committed={false},changed={false};
             LinearLayout fields=new LinearLayout(a);
+            fields.setMotionEventSplittingEnabled(false);
             fields.setOrientation(VERTICAL);
             fields.setPadding(Studio.dp(a,12),0,Studio.dp(a,12),Studio.dp(a,4));
             android.widget.ScrollView scroll=new android.widget.ScrollView(a);
@@ -234,6 +258,23 @@ public final class DepthRow implements Function1<Context, View> {
                 number.setInputType(0x3002);number.setText(Float.toString(pose[i]));
                 number.setContentDescription(names[i]);
                 row.addView(number,new LayoutParams(Studio.dp(a,78),-1));
+                // Keep the scrub origin and the live plane in sync while typing.
+                // Empty fields, an unfinished minus, and invalid values aren't keys.
+                number.addTextChangedListener(new android.text.TextWatcher(){
+                    public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+                    public void onTextChanged(CharSequence s,int start,int before,int count){}
+                    public void afterTextChanged(android.text.Editable text){
+                        if(!active||time!=ms||!selected.equals(clipId)||scene!=rig)return;
+                        try {
+                            float n=Float.parseFloat(text.toString().replace(',','.'));
+                            if(!Float.isFinite(n)||n*unit[axis]<low[axis]||n*unit[axis]>high[axis]||n==pose[axis])return;
+                            dial.setProgress(Math.round(n*unit[axis])-low[axis]);
+                            pose[axis]=n;
+                            changed[0]=true;
+                            setPose(pose);
+                        }catch(NumberFormatException incomplete){ /* Keep the last valid pose. */ }
+                    }
+                });
                 Runnable update=()->{
                     if(!active||time!=ms||!selected.equals(clipId)||scene!=rig)return;
                     pose[axis]=(dial.getProgress()+low[axis])/(float)unit[axis];
@@ -241,6 +282,18 @@ public final class DepthRow implements Function1<Context, View> {
                     changed[0]=true;setPose(pose);
                 };
                 label.setOnLongClickListener(v->{dial.setProgress(-low[axis]);update.run();return true;});
+                dial.onGestureStart(()->{
+                    Runnable restore=pointUndo();
+                    float previous=pose[axis];
+                    String text=number.getText().toString();
+                    boolean wasChanged=changed[0];
+                    return ()->{
+                        pose[axis]=previous;
+                        number.setText(text);
+                        changed[0]=wasChanged;
+                        restore.run();
+                    };
+                });
                 dial.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
                     public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user)update.run();}
                     public void onStartTrackingTouch(SeekBar bar){}
@@ -256,10 +309,7 @@ public final class DepthRow implements Function1<Context, View> {
                 .setNegativeButton("Cancel",null).setPositiveButton("Apply",null).create();
             popup.setOnDismissListener(d->{
                 if(committed[0]||!changed[0])return;
-                synchronized(scene) {
-                    if(saved==null)scene.plane(selected).remove(ms);
-                    else scene.plane(selected).put(ms,saved);
-                }
+                undoDialog.run();
                 Studio.get(editor,"astraRefresh");
             });
             popup.show();
@@ -281,7 +331,11 @@ public final class DepthRow implements Function1<Context, View> {
                     input[i].setError("Range "+low[i]/(float)unit[i]+" to "+high[i]/(float)unit[i]);
                     input[i].requestFocus();return;
                 }
-                committed[0]=true;setPose(update);popup.dismiss();
+                if(!java.util.Arrays.equals(initial,update)){
+                    committed[0]=true;
+                    setPose(update);
+                }
+                popup.dismiss();
             });
         }
 

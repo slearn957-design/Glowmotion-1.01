@@ -65,6 +65,29 @@ public final class KeySyncChecks {
         check(KeySync.shot(e,kind,e.getCurrentTimeSecs())==(present?1:0));
     }
     public static void main(String[] args) {
+        for(int rate:new int[]{10,20,24,30,60,120}){
+            for(int anchor:new int[]{0,171,18000000}){
+                KeySync.FrameSteps cursor=new KeySync.FrameSteps();
+                int position=anchor;
+                for(int i=1;i<=rate*5;i++){
+                    position=cursor.next(position,anchor,rate,1);
+                    check(position==anchor+Math.round(i*1000d/rate));
+                    if(anchor==0)
+                        check(new KeySync.FrameSteps().next(position,anchor,rate,-1)==Math.round((i-1)*1000d/rate));
+                }
+                for(int i=rate*5-1;i>=0;i--){
+                    position=cursor.next(position,anchor,rate,-1);
+                    check(position==anchor+Math.round(i*1000d/rate));
+                }
+                check(position==anchor);
+                int seek=cursor.next(1234,0,rate,1);
+                check(cursor.next(seek,0,rate,-1)==1234);
+            }
+        }
+        check("90.1°".equals(CameraPanel.display(4,90.1f)));
+        check("360°".equals(CameraPanel.display(5,360f)));
+        check("-3.25".equals(CameraPanel.display(0,-3.25f)));
+        check("-5.00".equals(CameraPanel.display(2,-5f)));
         Shots.State e=editor();
         Rig r=Rig.load(project);
         Rig.Layer c=r.addLayer(true,0), n=r.addLayer(false,0), n2=r.addLayer(false,0);

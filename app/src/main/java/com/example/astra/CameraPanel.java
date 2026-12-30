@@ -25,7 +25,8 @@ public final class CameraPanel {
     final SeekBar[] axes=new SeekBar[Rig.AXES];
     final TextView[] labels=new TextView[Rig.AXES];
     final String[] names={"X","Y","Z","Pitch","Yaw","Roll","Orbit tilt","Orbit pan","Pivot X","Pivot Y","Pivot Z","Zoom"};
-    final int[] span={3000,3000,3000,360,360,360,360,360,3000,3000,3000,400};
+    final int[] span={3000,3000,3000,3600,3600,3600,3600,3600,3000,3000,3000,400};
+    final KeySync.FrameSteps frames=new KeySync.FrameSteps();
     final TextView key,clock,component;
     final LinearLayout[] axisRows=new LinearLayout[Rig.AXES];
     LinearLayout travel;
@@ -40,6 +41,8 @@ public final class CameraPanel {
         time=original=Rig.ms(e.getCurrentTimeSecs());
         dialog=new Dialog(a,Shots.dark()?android.R.style.Theme_Material_Dialog_NoActionBar:android.R.style.Theme_Material_Light_Dialog_NoActionBar);
         root=column(); root.setBackgroundColor(Shots.background());
+        // Two fingers on different rows must not race to edit one pose.
+        root.setMotionEventSplittingEnabled(false);
         root.setPadding(dp(a,6),dp(a,3),dp(a,6),dp(a,4));
         LinearLayout top=row(root);
         text(top,layer.label(),null);
@@ -51,11 +54,11 @@ public final class CameraPanel {
         ruler=new Ruler();
         root.addView(ruler,-1,dp(a,layer.camera?16:22));
         LinearLayout timing=row(root);
-        text(timing,"◀",()->go(time-frame()));
+        text(timing,"◀",()->step(-1));
         seek=new SeekBar(a);seek.setMax(duration);seek.setContentDescription("Timeline");
         timing.addView(seek,new LinearLayout.LayoutParams(0,dp(a,36),4f));
         clock=text(timing,"",this::timeDialog);clock.setTextSize(11);
-        text(timing,"▶",()->go(time+frame()));
+        text(timing,"▶",()->step(1));
         seek.setOnSeekBarChangeListener(new Drag(){void change(int p){go(p);}});
         ScrollView sc=new ScrollView(a);
         LinearLayout values=column();sc.addView(values);
@@ -86,7 +89,13 @@ public final class CameraPanel {
             label.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
             label.setLayoutParams(new LinearLayout.LayoutParams(dp(a,120),dp(a,38)));
             label.setOnLongClickListener(v->{write(axis,axis==2&&layer.camera?-5:0);return true;});
-            SeekBar bar=axes[i]=new ArcDial(a);bar.setContentDescription(names[i]);
+            ArcDial bar=new ArcDial(a);axes[i]=bar;
+            bar.setContentDescription(names[i]);
+            bar.onGestureStart(()->{
+                final int at=time;
+                Runnable undo=layer.track.restorePoint(rig,at);
+                return ()->{undo.run();refresh();get(e,"astraRefresh");};
+            });
             bar.setMax(2*span[i]);row.addView(bar,new LinearLayout.LayoutParams(0,dp(a,38),1));
             bar.setOnSeekBarChangeListener(new Drag(){
                 void change(int v){write(axis,(v-span[axis])/units(axis));}
@@ -104,7 +113,10 @@ public final class CameraPanel {
     void switchComponent() {
         page(page==0?1:0);
     }
-    static float units(int axis){return axis==2||axis==10||axis==Rig.LENS?100f:1f;}
+    static float units(int axis){
+        if(axis>=3 && axis<=7)return 10f;
+        return axis==2||axis==10||axis==Rig.LENS?100f:1f;
+    }
     void page(int next) {
         page=next;
         rotation=page==1;
@@ -126,9 +138,11 @@ public final class CameraPanel {
         savePose(value);
     }
 
-    int frame(){
-        String fps=String.valueOf(get(e,"getSelectedFps")).replaceAll("[^0-9]","");
-        try{return Math.round(1000f/Math.max(1,Integer.parseInt(fps)));}catch(Exception ignored){return 17;}
+    void step(int direction){
+        int fps;
+        try{fps=Integer.parseInt(String.valueOf(get(e,"getSelectedFps")).replaceAll("[^0-9]",""));}
+        catch(NumberFormatException ignored){fps=60;}
+        go(frames.next(time,layer.start,fps,direction));
     }
     void number(int i){
         EditText box=new EditText(a);
@@ -215,8 +229,15 @@ public final class CameraPanel {
         for(int i=0;i<axes.length&&axes[i]!=null;i++){
             axes[i].setEnabled(enabled);
             axes[i].setProgress(span[i]+Math.round(p[i]*units(i)));
-            labels[i].setText(names[i]+"  "+(i==Rig.LENS?String.format(Locale.ROOT,"%.3f×",Math.pow(2,p[i])):(units(i)>1?String.format(Locale.ROOT,"%.2f",p[i]):Math.round(p[i])+(i>=3&&i<=7?"°":""))));
+            labels[i].setText(names[i]+"  "+display(i,p[i]));
         }
+    }
+    static String display(int axis,float value) {
+        if(axis==Rig.LENS)return String.format(Locale.ROOT,"%.3f×",Math.pow(2,value));
+        if(axis==2||axis==10)return String.format(Locale.ROOT,"%.2f",value);
+        int hundredths=Math.round(value*100);
+        String n=hundredths%100==0 ? Integer.toString(hundredths/100) : Float.toString(hundredths/100f);
+        return axis>=3&&axis<=7 ? n+"°":n;
     }
     LinearLayout column(){LinearLayout v=new LinearLayout(a);v.setOrientation(LinearLayout.VERTICAL);return v;}
     LinearLayout row(LinearLayout parent){LinearLayout v=new LinearLayout(a);v.setGravity(Gravity.CENTER_VERTICAL);parent.addView(v,-1,-2);return v;}
