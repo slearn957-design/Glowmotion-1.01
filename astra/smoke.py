@@ -159,19 +159,23 @@ try:
     # Pixel Launcher can absorb either tap on a cold boot. Retry only
     # while the original home page or the untouched aspect sheet is visible.
     # Never repeat Create after reaching the editor.
+    def creating(nodes):
+        # Recent project cards also show the aspect ratio on the home page.
+        labels={n.get(k) for n in nodes for k in ("text","content-desc") if n.get("package")==pkg}
+        return {"9:16","Create","Cancel","16:9"}<=labels
+    def opened(nodes):
+        return any("export" in (n.get("text","")+n.get("content-desc","")).lower() for n in nodes)
     editor=home
     for attempt in range(3):
-        labels={n.get(k) for n in editor for k in ("text","content-desc") if n.get("package")==pkg}
-        if "9:16" not in labels and ("Create New Project" in labels or "Create New" in labels or attempt==0):
+        if not creating(editor):
             tap(editor,"^Create Project$|^Create New Project$")
             editor=inspect("new"+str(attempt))
-            labels={n.get(k) for n in editor for k in ("text","content-desc") if n.get("package")==pkg}
-        if {"9:16","Create","Cancel"}<=labels:
+        if creating(editor):
             tap(editor,"^Create$")
             time.sleep(3)
             editor=inspect("editor"+str(attempt))
-        if any("export" in (n.get("text","")+n.get("content-desc","")).lower() for n in editor):
-            break
+        if opened(editor):break
+    assert opened(editor),"New project editor did not open"
     # Pixel 6 emulator on API 35 reports 4 uint32s then RGBA8888 pixels.
     # Verify the actual editor and empty preview, avoiding controls and text.
     if os.environ.get("ASTRA_SUITE") in ("camera","photo","rows"):

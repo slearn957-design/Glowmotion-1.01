@@ -3,3 +3,4 @@ Project selection handles and hit regions with the selected plane. Check live An
 Dismiss numerical input on tab switch and verify that the full reference card remains visible.
 Handle launcher interruptions during fresh emulator setup without skipping any editor assertion.
 Use screen-side bounds for simultaneous pitch and yaw. Keep crop and pure roll axes.
+Identify the aspect sheet by its choices and Cancel, independent of recent project labels.
