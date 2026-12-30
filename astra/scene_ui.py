@@ -1,6 +1,6 @@
 """Common gestures and pixel readback in the API 35 editor."""
 import re,struct,time
-from smoke import adb,shell,inspect,tap,depth_slider
+from smoke import adb,shell,inspect,tap,depth_slider,choose_media
 
 W,H=map(int,re.findall(r'\d+',shell('wm','size'))[-2:])
 def has(nodes,label):
@@ -30,11 +30,7 @@ def add(nodes,name,src):
     shell("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+dest)
     time.sleep(1)
     picker=click(toolbar(nodes,'Overlay'),'Overlay','chooser-'+name)
-    if not any(name in str(n.attrib) for n in picker):
-        tap(picker,'Show roots|Open navigation drawer|Show storage')
-        tap(inspect('roots-'+name),'Downloads')
-        picker=inspect('files-'+name)
-    tap(picker,'^'+name)
+    choose_media(picker,name)
     time.sleep(3)
     nodes=inspect('import-'+name)
     assert has(nodes,'Move'),'PIP not selected'

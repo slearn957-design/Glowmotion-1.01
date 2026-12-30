@@ -184,7 +184,49 @@ public final class KeySync {
         Change keyChange();
         void setKeyChange(Change change);
     }
+    // Keep the original objects on undo. A key change further back in the
+    // native history still refers to that exact Track. Recreating layers from
+    // JSON here would detach it and could target a newly numbered camera.
+    private static final class Layout {
+        final List<Rig.Layer> live, saved;
+        final int selected, nextCamera, nextNull;
+        final boolean configured, enabled;
+        Layout(Shots.State e,Rig r) {
+            live=new ArrayList<>(r.layers);
+            saved=r.snapshot();
+            selected=KeySync.selected(r,e.getSelectedTrackType())==null?-1:r.selectedIndex;
+            nextCamera=r.nextCam;nextNull=r.nextNull;
+            configured=r.configured;enabled=e.getHasNullLayer();
+        }
+        void restore(Shots.State e,Rig r) {
+            r.layers.clear();r.layers.addAll(live);
+            if(live.isEmpty())r.editView(null,0,false);
+            r.nextCam=nextCamera;r.nextNull=nextNull;r.configured=configured;
+            for(int i=0;i<live.size();i++) {
+                Rig.Layer target=live.get(i), old=saved.get(i);
+                target.start=old.start;target.end=old.end;target.crop=old.crop;
+                target.members.clear();target.members.addAll(old.members);
+                target.track.clear();target.track.putAll(old.track);
+                if(target.number==1)r.tracks[target.camera?0:1]=target.track;
+            }
+            r.selectedIndex=selected;
+            e.setHasNullLayer(enabled);
+            // Never deselect an unrelated media clip the user just switched to.
+            if(Shots.selected(e) || e.getSelectedTrackType()==null && e.getSelectedClipId()==null) {
+                Rig.Layer target=selected<0?null:live.get(selected);
+                e.setSelectedTrackType(target==null?null:target.camera?Shots.CAM:Shots.NIL);
+                if(target!=null&&!target.active(Rig.ms(e.getCurrentTimeSecs())))
+                    e.setCurrentTimeSecs(target.start/1000f);
+            }
+        }
+    }
+    static Change layout(Shots.State e,Rig r) {
+        Change c=new Change(r,true);
+        synchronized(r){c.layout=new Layout(e,r);}
+        return c;
+    }
     public static final class Change {
+        private Layout layout;
         final Rig rig;
         final boolean keysOnly;
         final Map<Rig.Track,Map<Integer,Rig.Key>> values=new IdentityHashMap<>();
@@ -193,7 +235,7 @@ public final class KeySync {
             values.computeIfAbsent(t,ignored->new HashMap<>()).put(ms,key);
         }
         void attach(Entry entry) {
-            if (entry!=null && !values.isEmpty()) entry.setKeyChange(this);
+            if (entry!=null && (layout!=null || !values.isEmpty())) entry.setKeyChange(this);
         }
         Change reverse() {
             Change back=new Change(rig,keysOnly);
@@ -217,7 +259,7 @@ public final class KeySync {
         if (!stack.isEmpty()) change.attach(stack.get(stack.size()-1));
     }
     static void record(Shots.State e,Change change,String action) {
-        if (change.values.isEmpty()) return;
+        if (change.layout==null && change.values.isEmpty()) return;
         List<Entry> prior=e.getUndoStack();
         e.saveHistorySnapshot(action);
         if (prior!=e.getUndoStack()) attachLast(e,change);
@@ -256,7 +298,11 @@ public final class KeySync {
         Change change=target.keyChange();
         if (change==null) return false;
         if (change.rig==Rig.load(e.getProjectId())) {
-            opposite.setKeyChange(change.reverse());
+            if(change.layout==null)opposite.setKeyChange(change.reverse());
+            else synchronized(change.rig) {
+                opposite.setKeyChange(layout(e,change.rig));
+                change.layout.restore(e,change.rig);
+            }
             change.rig.save(e.getProjectId());
             e.astraRefresh();
         }

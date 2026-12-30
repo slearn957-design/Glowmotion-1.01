@@ -27,7 +27,10 @@ public final class PlaneRender {
 
     // Keep the flat B44 canvas path for projects without a camera or tilted media.
     static boolean needed(PlaneProjection p,boolean ortho) {
-        return ortho || p.focal!=ScenePose.FOCAL_LENGTH || p.back || p.edgeOn || p.center.z < ScenePose.NEAR
+        // The legacy TransformValues path clamps camZoom to 0.1..10.
+        // A dolly closer or farther than that needs the homogeneous matrix.
+        return ortho || p.center.z<p.focal/10 || p.center.z>p.focal*10
+            || p.focal!=ScenePose.FOCAL_LENGTH || p.back || p.edgeOn || p.center.z < ScenePose.NEAR
             || Math.abs(p.right.z)>1e-7 || Math.abs(p.down.z)>1e-7
             || Math.abs(p.right.y)>1e-7 || p.right.x<0 || p.down.y<0;
     }

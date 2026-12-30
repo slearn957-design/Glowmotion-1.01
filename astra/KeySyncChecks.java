@@ -17,6 +17,7 @@ public final class KeySyncChecks {
     static String project="sync-test", kind=Shots.CAM, clip;
     static int ms=1250;
     static float exactSeek;
+    static boolean enabled;
     static List<CameraKeys.Point> media = new ArrayList<>();
     static List<Item> undo=new ArrayList<>();
     static int refresh;
@@ -47,6 +48,9 @@ public final class KeySyncChecks {
                     case "astraBelongs": return ((Point)a[0]).id.equals(a[2]);
                     case "getSelectedTrackType": return kind;
                     case "getSelectedClipId": return clip;
+                    case "getHasNullLayer": return enabled;
+                    case "setHasNullLayer": enabled=(boolean)a[0];return null;
+                    case "setSelectedTrackType": kind=(String)a[0];return null;
                     case "getProjectId": return project;
                     case "getUndoStack": return undo;
                     case "saveHistorySnapshot": undo=new ArrayList<>(undo);undo.add(new Item());return null;
@@ -168,6 +172,35 @@ public final class KeySyncChecks {
         check(KeySync.jump(e,true) && ms==177);
         check(KeySync.jump(e,false) && exactSeek==.1742f);
         check(!KeySync.sameTime(.1742f,.177f));
+        project="structural-undo";
+        r=Rig.load(project);kind=Shots.CAM;clip=null;ms=0;enabled=true;
+        Rig.Layer eye=r.addLayer(true,0);
+        Rig.Layer owner=r.addLayer(false,0);
+        r.selectedIndex=0;
+        check(r.assign(owner,eye.cameraMember(),true));
+        KeySync.quick(e,r,0);
+        Item keyEntry=last();
+        KeySync.Change cut=KeySync.layout(e,r);
+        check(r.splitLayer(0,1000,3000)==1);
+        Rig.Layer right=r.layers.get(1);
+        check(owner.members.contains(right.cameraMember()));
+        KeySync.record(e,cut,"Split");
+        Item splitEntry=last();
+        KeySync.Change deletion=KeySync.layout(e,r);
+        check(r.deleteLayer(1));
+        KeySync.record(e,deletion,"Delete");kind=null;
+        Item redoDelete=new Item(),redoCut=new Item(),redoKey=new Item();
+        check(KeySync.restore(e,last(),redoDelete));
+        check(owner.members.contains(right.cameraMember()) && r.layers.get(1)==right);
+        check(Shots.CAM.equals(kind) && ms==1000);
+        check(KeySync.restore(e,splitEntry,redoCut));
+        check(r.layers.size()==2 && r.layers.get(0)==eye && eye.track.size()==1 && !owner.members.contains(right.cameraMember()));
+        check(KeySync.restore(e,keyEntry,redoKey) && eye.track.isEmpty());
+        check(KeySync.restore(e,redoKey,new Item()) && eye.track.containsKey(0));
+        check(KeySync.restore(e,redoCut,new Item()) && r.layers.get(1)==right && owner.members.contains(right.cameraMember()));
+        kind="overlay";clip="unrelated";
+        check(KeySync.restore(e,redoDelete,new Item()) && r.layers.size()==2 && !owner.members.contains(right.cameraMember()));
+        check("overlay".equals(kind) && "unrelated".equals(clip));
         System.out.println("Selected layer key sync and navigation checks passed: "+count);
     }
 }

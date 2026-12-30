@@ -19,6 +19,27 @@ public class LayerChecks {
     }
 
     public static void main(String[] args) {
+        Rig solo=Rig.load("solo");
+        Rig.Track obj=solo.plane("plane");
+        obj.put(0,new Rig.Key(new float[]{100,-60,5},false));
+        for(boolean on:new boolean[]{false,true}){
+            float x=Rig.projectPreview("solo",0,"plane",0,0,on);
+            float y=Rig.projectLayer("solo",0,"plane",1,0,on);
+            float scale=Rig.projectLayer("solo",0,"plane",2,1,on);
+            near(x*scale,50);
+            near(y*scale,-30);
+        }
+        Rig.Layer dolly=solo.addLayer(true,0);
+        for(float z:new float[]{-30,4.55f,4.9f,5,5.5f}){
+            dolly.track.put(0,new Rig.Key(new float[]{0,0,z},false));
+            PlaneProjection pose=solo.surface(0,"plane",true,false);
+            ok(PlaneRender.needed(pose,false)==(z>4.5f));
+        }
+        dolly.track.put(0,new Rig.Key(new float[]{0,0,-30},false));
+        obj.put(0,new Rig.Key(new float[]{0,0,30},false));
+        ok(PlaneRender.needed(solo.surface(0,"plane",true,false),false));
+        solo.editView(0f,90,true);
+        ok(solo.deleteLayer(0)&&solo.editView==null&&!solo.orthographicEditView);
         Rig r = Rig.load("layer-test");
         ok(r.layers.isEmpty());
         ok(r.addLayerAt(true,0,4000)==0);

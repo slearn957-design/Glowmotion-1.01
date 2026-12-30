@@ -1,2 +1,2 @@
-Astra 1.5 / depth
-Pixel checks for depth, moving MP4 planes, filter transfer after process death, and camera travel.
+Astra 1.5 / reverse
+Check crossed planes in both directions, fullscreen, shot undo and filter ownership across a video cut.

@@ -10,7 +10,7 @@ case "$ASTRA_SUITE" in
           python3 astra/camera-smoke.py ;;
   rows) adb shell cmd uimode night yes
         python3 astra/rows-smoke.py ;;
-  media|playback|photo|overlap|movie|ownership) adb shell cmd uimode night no
+  media|playback|photo|overlap|reverse|movie|ownership) adb shell cmd uimode night no
                         python3 "astra/$ASTRA_SUITE-smoke.py" ;;
   *) exit 2 ;;
 esac

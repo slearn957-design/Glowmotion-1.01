@@ -71,6 +71,7 @@ public final class ShotRows implements Function1<Context, View> {
         boolean dragging;
         long lastTapAt;
         int savedStart,savedEnd;
+        KeySync.Change beforeTrim;
         // The time origin is also the left clip boundary of the Compose host.
         // A non-interactive drawable can straddle that edge without changing
         // the measured track width, any touch target or the time coordinate.
@@ -243,7 +244,10 @@ public final class ShotRows implements Function1<Context, View> {
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     if (layer != null && edge != 0) {
-                        if (!dragging && Math.abs(ex - downX) > 3f * d) dragging = true;
+                        if (!dragging && Math.abs(ex - downX) > 3f * d) {
+                            beforeTrim=KeySync.layout((Shots.State)model.editor,model.rig);
+                            dragging=true;
+                        }
                         if (dragging) {
                             int t = msAt(ex);
                             int end = layer.out(model.duration);
@@ -260,9 +264,10 @@ public final class ShotRows implements Function1<Context, View> {
                 case MotionEvent.ACTION_UP:
                     touchX = ex;
                     if (dragging && layer != null) {
+                        if(beforeTrim!=null && (savedStart!=layer.start||savedEnd!=layer.end))
+                            KeySync.record((Shots.State)model.editor,beforeTrim,"Trim "+layer.label());
+                        beforeTrim=null;
                         Shots.select(model.editor,model.rig,index);
-                        model.rig.save(model.projectId);
-                        Studio.get(model.editor, "astraRefresh");
                         dragging = false;
                         edge = 0;
                         return true;
@@ -271,6 +276,7 @@ public final class ShotRows implements Function1<Context, View> {
                     performClick();
                     return true;
                 case MotionEvent.ACTION_CANCEL:
+                    beforeTrim=null;
                     if(dragging && layer!=null){layer.start=savedStart;layer.end=savedEnd;invalidate();}
                     dragging = false;
                     edge = 0;

@@ -215,6 +215,17 @@ public class DeviceChecks {
         call(s,"setHasNullLayer",false);call(s,"setCurrentTimeSecs",0f);
         close((float)call(call(s,"computeMainTransforms","clip1"),"getScale"),.8f);
         close((float)call(call(s,"computeMainTransforms","another"),"getScale"),1f);
+        Map plain=(Map)plane.invoke(project,"unparented");
+        plain.put(0,key.newInstance(new float[]{100,-60,5},false));
+        for(boolean on:new boolean[]{false,true}){
+            call(s,"setHasNullLayer",on);
+            Object pose=call(s,"computeMainTransforms","unparented");
+            close((float)call(pose,"getX"),50);
+            close((float)call(pose,"getY"),-30);
+            close((float)call(pose,"getScale"),.5f);
+        }
+        call(s,"setHasNullLayer",false);
+        System.out.println("Object X and Y projected once with and without the default camera");
         Method trim=rig.getDeclaredMethod("trim",shot,int.class,int.class,int.class);trim.setAccessible(true);
         trim.invoke(project,layers.get(0),0,1700,3000);
         add.invoke(project,true,1700,3000);add.invoke(project,false,750,3000);
@@ -244,7 +255,19 @@ public class DeviceChecks {
         call(sheet,"performDelete");
         if(((List<?>)call(sheet,"getMainClips")).size()!=1||((List<?>)list.get(load.invoke(null,"commands"))).size()!=1)
             throw new AssertionError("Media affected by camera delete");
-        System.out.println("Ruler split and delete preserve media");
+        Object editedRig=load.invoke(null,"commands");
+        call(sheet,"performUndo");
+        if(((List<?>)list.get(editedRig)).size()!=2 || !"astra.camera".equals(call(sheet,"getSelectedTrackType")))
+            throw new AssertionError("Undo camera deletion");
+        call(sheet,"performUndo");
+        if(((List<?>)list.get(editedRig)).size()!=1)throw new AssertionError("Undo split");
+        call(sheet,"performUndo");
+        if(!((List<?>)list.get(editedRig)).isEmpty() || (boolean)call(sheet,"getHasNullLayer"))
+            throw new AssertionError("Undo first camera");
+        call(sheet,"performRedo");call(sheet,"performRedo");call(sheet,"performRedo");
+        if(((List<?>)list.get(editedRig)).size()!=1 || ((List<?>)call(sheet,"getMainClips")).size()!=1)
+            throw new AssertionError("Media affected by shot history");
+        System.out.println("Ruler add, split, delete and 3 undos/redos preserve media");
         // Exercise the actual player state and compiled calls in the signed DEX.
         Object camera=Class.forName(ui+"VideoEditorState").getConstructor().newInstance();
         call(camera,"setProjectId","manual-keys");

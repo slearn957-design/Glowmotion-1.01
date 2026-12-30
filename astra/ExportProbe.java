@@ -312,12 +312,53 @@ public class ExportProbe {
     static void filterReference()throws Exception{
         layers.clear();keys.clear();order.clear();source=null;
         duration=1f;fps=24;
-        photo("scope",card(w,h,0xff808080),"main",0,duration,0,0,1);
+        Bitmap chart=card(w,h,0xff808080);
+        // 8 px bars provide a high-contrast sharpness reference off-centre.
+        Canvas bars=new Canvas(chart);
+        Paint line=new Paint();
+        for(int i=0;i<12;i++){
+            line.setColor((i&1)==0?0xff101010:0xfff0f0f0);
+            bars.drawRect(24+i*8,224,32+i*8,416,line);
+        }
+        photo("scope",chart,"main",0,duration,0,0,1);
         export("neutral.mp4",false);
         layers.add(defaults("LayerExportSpec",1,"adjustment",2,"scopeLut",3,null,4,"Adjustment",5,0f,6,1f,
             28,"LUT:Vintage Film",29,80f,52,true));
         order.add(0,"clip:scopeLut");
         export("film.mp4",false);
+    }
+    // A real second video source has its own grade. The two trimmed effects
+    // span the cut. Compute the expected colour from explicit layer order
+    // independently of FilterStack, rather than comparing unlike frames.
+    static void twoClips()throws Exception{
+        layers.clear();keys.clear();order.clear();
+        duration=2f;fps=24;
+        File first=new File(root,"neutral.mp4"),next=new File(root,"second.mp4");
+        java.nio.file.Files.copy(first.toPath(),next.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        source=Uri.fromFile(first);
+        layers.add(defaults("LayerExportSpec",1,"main",2,"untouched",3,source,4,"Video",5,0f,6,1f,52,true));
+        layers.add(defaults("LayerExportSpec",1,"main",2,"committed",3,Uri.fromFile(next),4,"Video",5,1f,6,1f,
+            28,"LUT:Vintage Film",29,80f,52,true));
+        layers.add(defaults("LayerExportSpec",1,"adjustment",2,"layerA",3,null,4,"Adjustment",5,.25f,6,1f,
+            28,"LUT:Blue Ice",29,95f,52,true));
+        layers.add(defaults("LayerExportSpec",1,"adjustment",2,"layerC",3,null,4,"Adjustment",5,.75f,6,1f,
+            28,"LUT:Sunset",29,72f,52,true));
+        order.addAll(Arrays.asList("clip:layerC","clip:layerA","clip:untouched","clip:committed"));
+        export("owners.mp4",false);
+        Object painter=singleton(exporter);
+        Method tint=painter.getClass().getMethod("astraTint",Canvas.class,float.class,float.class,String.class,float.class);
+        Bitmap reference=card(w,h,0xff808080);
+        Canvas canvas=new Canvas(reference);
+        try(PrintWriter out=new PrintWriter(new File(root,"tints.txt"))){
+            for(int frame=0;frame<48;frame++){
+                reference.eraseColor(0xff808080);
+                if(frame>=24)tint.invoke(painter,canvas,(float)w,(float)h,"LUT:Vintage Film",80f);
+                if(frame>=6&&frame<30)tint.invoke(painter,canvas,(float)w,(float)h,"LUT:Blue Ice",95f);
+                if(frame>=18&&frame<42)tint.invoke(painter,canvas,(float)w,(float)h,"LUT:Sunset",72f);
+                int color=reference.getPixel(w/2,h/2);
+                out.println(Color.red(color)+" "+Color.green(color)+" "+Color.blue(color));
+            }
+        }
     }
     static void grade()throws Exception{
         layers.clear();keys.clear();order.clear();source=null;
@@ -358,7 +399,7 @@ public class ExportProbe {
         System.out.println("Android MediaExtractor verified 120 samples and all 120 timestamps.");
         perspective();
         crossing(false);crossing(true);grade();sliced();filterReference();
-        directions();groupOrbit();video(false);video(true);
+        directions();groupOrbit();video(false);video(true);twoClips();
     }
     public static void main(String[] argv){
         try{run();System.exit(0);}catch(Throwable e){e.printStackTrace();System.exit(1);}

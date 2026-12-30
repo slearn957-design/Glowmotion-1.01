@@ -49,6 +49,33 @@ def depth_slider(nodes):
     return [slider]
 
 
+def choose_media(picker,title):
+    # DocumentsUI can expose only the preview icon of a partially visible
+    # row. Select the filename, never the preview icon. Scrolling to the
+    # name also handles a long Downloads list across independent suites.
+    exact='^'+re.escape(title)+r'(?:[.](?:png|mp4))?$'
+    def find(nodes):
+        return next((n for n in nodes if re.match(exact,n.get("text",""),re.I)),None)
+    if find(picker) is None and not any('Files in Downloads'==n.get("text") for n in picker) and not any(
+        title in str(n.attrib) for n in picker):
+        tap(picker,"Show roots|Open navigation drawer|Show storage")
+        tap(inspect("roots-"+title),"^Downloads$")
+        picker=inspect("download-"+title)
+    for i in range(8):
+        node=find(picker)
+        if node is not None:
+            tap([node],exact)
+            return
+        if i==0 and any(n.get("content-desc")=="List view" for n in picker):
+            tap(picker,"^List view$")
+        else:
+            w,h=map(int,re.findall(r'\d+',shell('wm','size'))[-2:])
+            up=i==1 and not any(title in str(n.attrib) for n in picker)
+            y1,y2=(.36,.84) if up else (.84,.42)
+            shell('input','swipe',str(w//2),str(round(h*y1)),str(w//2),str(round(h*y2)),'520')
+        picker=inspect("scroll-"+title+str(i))
+    raise AssertionError("Missing filename "+title)
+
 def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     photo=source.endswith(".png")
     path=f"/sdcard/Download/{title}"+(".png" if photo else ".mp4")
@@ -71,11 +98,7 @@ def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
         picker=inspect("picker" if attempt==0 else "picker-retry-"+str(attempt))
         if any(title in str(n.attrib) or "documentsui" in n.get("package","") for n in picker):
             break
-    if not any(title in str(n.attrib) for n in picker):
-        tap(picker,"Show roots|Open navigation drawer|Show storage")
-        tap(inspect("roots"),"Downloads")
-        picker=inspect("download")
-    tap(picker,"^"+re.escape(title))
+    choose_media(picker,title)
     time.sleep(9)
     loaded=inspect("loaded")
     assert any(n.get('package')==pkg for n in loaded)
@@ -98,7 +121,8 @@ else:
 shell("settings","put","secure","immersive_mode_confirmations","confirmed")
 adb("logcat","-c")
 try:
-    print(shell("am","start","-W","-n",pkg+"/com.example.MainActivity"))
+    # Start a clean task even if a previous suite stopped in DocumentsUI.
+    print(shell("am","start","-W","-f","0x10008000","-n",pkg+"/com.example.MainActivity"))
     time.sleep(4)
     home=inspect("home")
     # Android 15 Pixel 6 images can briefly surface the launcher watchdog over

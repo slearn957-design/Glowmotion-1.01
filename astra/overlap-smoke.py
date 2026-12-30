@@ -76,8 +76,22 @@ try:
         tap(saved,'^Fullscreen Toggle Button$')
         fullscreen=inspect('full')
         pixels=frame()
-        fullleft,fullright=pixels(W//2-diff,H//2),pixels(W//2+diff,H//2)
+        # Fullscreen has a header and a transport/timeline dock. Search
+        # for the bounds of the synthetic cards within the content, instead
+        # of assuming that the phone midpoint equals the viewport centre.
+        bars=[n.get('bounds') for n in fullscreen if n.get('content-desc')=='Fullscreen Overlay Photo']
+        rows=[y for y in range(H//7,round(H*.78),2)
+              if any(blue(pixels(W//2+delta,y)) or red(pixels(W//2+delta,y)) for delta in (-5,5))]
+        print('Fullscreen overlay bounds and painted rows',bars,len(rows),rows[:1],rows[-1:],flush=True)
+        assert len(rows)>12,'Missing fullscreen images'
+        cy=(rows[0]+rows[-1])//2
+        width=[x for x in range(W//4,W*3//4) if blue(pixels(x,cy)) or red(pixels(x,cy))]
+        assert len(width)>20 and abs((width[0]+width[-1])//2-W//2)<W*.025,width[::16]
+        off=max(4,(width[-1]-width[0])//5)
+        fullleft,fullright=pixels(W//2-off,cy),pixels(W//2+off,cy)
         print("Fullscreen tilted left and right",fullleft,fullright,flush=True)
+        for dy in [-4,0,4]:
+            assert blue(pixels(W//2-off,cy+dy)) and red(pixels(W//2+off,cy+dy)),(dy,fullleft,fullright)
         assert inline and blue(fullleft) and red(fullright),(left,right,fullleft,fullright)
         print('Real Move and fullscreen show opposite sides of two intersecting PIPs',flush=True)
 finally:

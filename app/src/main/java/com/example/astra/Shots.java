@@ -153,9 +153,10 @@ public final class Shots {
         int t=Rig.ms(e.getCurrentTimeSecs()), d=Rig.ms(e.getTotalProjectDuration());
         if(add) {
             if(d<=t)d=t+3000;
+            KeySync.Change before=KeySync.layout(e,r);
             int idx=r.addLayerAt("Camera".equals(name),t,d);
             if(idx<0)warn(r.cameraAt(t)!=null?"Camera already here. Trim it or move to its end.":"Leave at least 0.10s for this layer.");
-            else select(e,r,idx);
+            else {KeySync.record(e,before,"Add "+name);select(e,r,idx);}
             return true;
         }
         int i=r.selectedIndex;
@@ -164,16 +165,25 @@ public final class Shots {
         Activity a=foreground();
         switch(name) {
             case "Delete":
-                r.deleteLayer(i);select(e,r,-1);break;
             case "Duplicate":
-                int next=r.duplicateLayer(i,d);
-                if(next<0)warn("The next range is occupied. Trim first.");
-                else {select(e,r,next); e.setCurrentTimeSecs(r.layers.get(next).start/1000f);}
+            case "Split": {
+                KeySync.Change before=KeySync.layout(e,r);
+                int next;
+                if("Delete".equals(name)){
+                    if(!r.deleteLayer(i))break;
+                    next=-1;
+                }else if("Duplicate".equals(name)){
+                    next=r.duplicateLayer(i,d);
+                    if(next<0){warn("The next range is occupied. Trim first.");break;}
+                }else{
+                    next=r.splitLayer(i,t,d);
+                    if(next<0){warn("Place the playhead inside the layer");break;}
+                }
+                KeySync.record(e,before,name+" "+l.label());
+                select(e,r,next);
+                if(next>=0)e.setCurrentTimeSecs(r.layers.get(next).start/1000f);
                 break;
-            case "Split":
-                int right=r.splitLayer(i,t,d);
-                if(right<0)warn("Place the playhead inside the layer");else select(e,r,right);
-                break;
+            }
             case "Key":
                 if(!l.active(t)){warn("Move the playhead into this layer");break;}
                 KeySync.quick(e,r,t);break;
@@ -283,15 +293,22 @@ public final class Shots {
         AlertDialog dlg=dialog(a).setTitle("Trim · "+l.label()).setView(rows)
             .setNegativeButton("Cancel",null).setNeutralButton("Split",null).setPositiveButton("Apply",null).show();
         dlg.getButton(-3).setOnClickListener(v->{
-            int n=r.splitLayer(r.layers.indexOf(l),t,d);
-            if(n<0){warn("Place the playhead inside the layer");return;}
-            select(e,r,n);dlg.dismiss();
+            if(r.layers.indexOf(l)!=r.selectedIndex)return;
+            if(t-l.start<Rig.MIN_DURATION_MS || l.out(d)-t<Rig.MIN_DURATION_MS){
+                warn("Place the playhead inside the layer");return;
+            }
+            action(e,"Split");dlg.dismiss();
         });
         dlg.getButton(-1).setOnClickListener(v->{
             try {
                 int from=Math.round(1000*Float.parseFloat(box[0].getText().toString().replace(',','.')));
                 int to=Math.round(1000*Float.parseFloat(box[1].getText().toString().replace(',','.')));
-                if(r.trim(l,from,to,d)){select(e,r,r.layers.indexOf(l));dlg.dismiss();return;}
+                if(l.start==from && l.out(d)==to){dlg.dismiss();return;}
+                KeySync.Change before=KeySync.layout(e,r);
+                if(r.trim(l,from,to,d)){
+                    KeySync.record(e,before,"Trim "+l.label());
+                    select(e,r,r.layers.indexOf(l));dlg.dismiss();return;
+                }
             }catch(NumberFormatException ignored){}
             warn("Check the range and overlapping layers");
         });
@@ -343,7 +360,10 @@ public final class Shots {
         if(rows.getChildCount()==0) {warn("Add a video, photo or text first");return;}
         dialog(a).setTitle(l.label()+" · Layers").setView(scroll).setNegativeButton("Cancel",null)
             .setPositiveButton("Apply",(di,which)->{
+                if(l.members.equals(draft))return;
+                KeySync.Change before=KeySync.layout(e,r);
                 synchronized(r){ l.members.clear();for(String id:draft)r.assign(l,id,true); }
+                KeySync.record(e,before,"Link "+l.label());
                 select(e,r,r.layers.indexOf(l));
             }).show();
     }

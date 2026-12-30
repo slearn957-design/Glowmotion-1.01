@@ -251,6 +251,7 @@ public final class Rig {
     synchronized boolean deleteLayer(int index) {
         if (index < 0 || index >= layers.size()) return false;
         Layer removed = layers.remove(index);
+        if (layers.isEmpty()) editView(null,0,false);
         if (removed.camera) {
             for (Layer layer : layers) layer.members.remove(removed.cameraMember());
         }
@@ -261,6 +262,7 @@ public final class Rig {
 
     synchronized void clearLayers() {
         layers.clear();
+        editView(null,0,false);
         tracks[0].clear();
         tracks[1].clear();
         nextCam = nextNull = 1;
@@ -457,7 +459,9 @@ public final class Rig {
                 if (plane != null && axis >= 0 && axis <= 2) {
                     double depth = Math.max(1, 1000 + 200*plane.at(t, 2));
                     float scale = (float) Math.min(10, Math.max(.1, 1000 / depth));
-                    return axis == 2 ? scale : plane.at(t,axis)*scale;
+                    // The native preview and compositor both calculate (offset + pan) * zoom.
+                    // Supplying screen-space pan here used to divide X and Y by depth twice.
+                    return axis == 2 ? scale : plane.at(t,axis);
                 }
                 return axis == 2 ? 1f : 0f;
             }

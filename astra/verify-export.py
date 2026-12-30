@@ -142,3 +142,25 @@ for name in ("video-main","video-pip"):
             assert max(rgb(i,180,108))<45,(name,i,"wrong PIP scale",rgb(i,180,108))
             assert distance(rgb(i,24,320),(255,197,16))<40,(name,i,"uncovered main")
     print(name,"decoded video on the front and back of the photo passed.")
+
+# Compare all output frames to an explicit order of owner grades. Check the
+# actual edges of 8 px stripes, not just a single averaged colour swatch.
+raw=decode("owners",48)
+with open('smoke/tints.txt') as src:
+    refs=[tuple(map(int,line.split())) for line in src]
+assert len(refs)==48 and len(set(refs))==6,sorted(set(refs))
+def luma(i,x):
+    r,g,b=rgb(i,x,320)
+    return .2126*r+.7152*g+.0722*b
+worst=0
+for i,ref in enumerate(refs):
+    actual=rgb(i,180,320)
+    if i in (2,10,21,27,36,45):print('Owners',i,'reference',ref,'decoded',actual,flush=True)
+    assert distance(ref,actual)<10,('owners',i,ref,actual)
+    for x in range(32,112,8):
+        a,b=luma(i,x-4),luma(i,x+4)
+        assert abs(a-b)>95,('lost stripes',i,x,a,b)
+        spread=max(abs(luma(i,x-2)-a),abs(luma(i,x+1)-b))/abs(a-b)
+        worst=max(spread,worst)
+        assert spread<.18,('soft edge',i,x,spread)
+print("Two video clips with distinct LUTs, two overlapping layers and sharp edges passed on 48 frames.",round(worst,3))
