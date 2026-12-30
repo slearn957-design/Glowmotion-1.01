@@ -128,7 +128,14 @@ final class ArcDial extends SeekBar {
         if(!scrub && Math.abs(x-down)>slop)scrub=true;
         if(scrub) {
             float precision=1+Math.max(0,-event.getY(index))/(10*dp);
-            progress=Math.max(0,Math.min(getMax(),progress+(x-last)*getMax()/w/precision));
+            // Android can resample the last MOVE slightly past the UP.
+            // Clamping the accumulator itself discarded all overshoot, so
+            // a sub-pixel correction on release could undo a full sweep.
+            // Retain at most 1 dp beyond an endpoint. A deliberate reversal
+            // still takes effect even when the finger is outside the dial.
+            float units=getMax()/w/precision;
+            float margin=dp*units;
+            progress=Math.max(-margin,Math.min(getMax()+margin,progress+(x-last)*units));
             last=x;
             userValue(Math.round(progress));
         }else if(end && !lifted){

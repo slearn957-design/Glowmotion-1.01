@@ -137,6 +137,25 @@ public class ExportProbe {
         if(bar.getProgress()!=before||counters[2]!=3||counters[3]!=2)
             throw new AssertionError("Return to origin");
         System.out.println("Signed ArcDial cancelled drag, touch handoff and return to origin passed");
+        // Z = 5.44 starts at 994 on the range -450..2000. Reproduce
+        // the last sub-pixel correction of a full inward sweep.
+        bar.setMax(2450);
+        for(int dir:new int[]{-1,1}) {
+            int edge=dir<0?0:2450;
+            float from=dir<0?797:3, to=dir<0?-48:848;
+            bar.setProgress(dir<0?994:1456);
+            touch(bar,android.view.MotionEvent.ACTION_DOWN,from);
+            touch(bar,android.view.MotionEvent.ACTION_MOVE,to+dir*.85f);
+            touch(bar,android.view.MotionEvent.ACTION_UP,to);
+            if(bar.getProgress()!=edge)throw new AssertionError("Dial shifted on release "+bar.getProgress());
+            bar.setProgress(1200);
+            touch(bar,android.view.MotionEvent.ACTION_DOWN,from);
+            touch(bar,android.view.MotionEvent.ACTION_MOVE,to);
+            touch(bar,android.view.MotionEvent.ACTION_MOVE,to-dir*22);
+            touch(bar,android.view.MotionEvent.ACTION_UP,to-dir*22);
+            if(Math.abs(edge-bar.getProgress())<5)throw new AssertionError("Dial stuck at edge");
+        }
+        System.out.println("Signed ArcDial both endpoints, subpixel release and intentional reversal passed");
     }
     // Measure the same view that draws the Camera and Null rows.
     static void checkRuler(Object editor)throws Exception{

@@ -120,11 +120,15 @@ try:
         shell('input','tap',str(l+1),str((t+b)//2))
         first=inspect('rewind-start')
         assert has(first,'0.000s')
-        cam=click(first,'Apply','rewind-apply')
-        shell('input','tap','215','460')
-        none=inspect('rewind-clear')
+        none=click(first,'Apply','rewind-apply')
     assert has(none,'00:00.00')
-    # Keep the post-delete editor unselected so the separate Null action remains visible.
+    # On an empty project the preview is an Add Media button, not a
+    # deselection target. Add the Null through its named action instead.
+    if not has(none,'Null'):
+        assert has(none,'Camera track') and has(none,'Move')
+        sheet=click(none,'Add Media','rewind-sheet')
+        none=click(sheet,'3D layers','rewind-actions')
+        assert has(none,'Camera') and has(none,'Null')
     null=click(none,'Null','null-track')
     assert has(null,'Null track') and has(null,'Layers') and has(null,'Camera track')
     move=click(null,'Move','null-move')
