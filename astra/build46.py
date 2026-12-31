@@ -116,3 +116,6 @@ depth46.install(root)
 
 import selection47
 selection47.install(root)
+
+import shake_effects
+shake_effects.install(root)

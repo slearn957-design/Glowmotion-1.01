@@ -21,6 +21,15 @@ with zipfile.ZipFile(sys.argv[1]) as original, zipfile.ZipFile(sys.argv[2]) as b
             if path=='classes4.dex':
                 expected.add(b'Lcom/example/ui/screens/AstraPlaneDraw;')
                 expected.add(b'Lcom/example/ui/screens/AstraPass;')
+                expected.add(b'Lcom/example/ui/screens/AstraShakeDraw;')
+                expected.add(b'Lcom/example/ui/screens/AstraShakeContent;')
+                runtime=class_names(built.read('classes11.dex'))
+                exporter=built.read('classes6.dex')
+                for cls in (b'ShakePresets', b'ShakeRender', b'ShakePresets$Item'):
+                    assert b'Lcom/example/astra/'+cls+b';' in runtime
+                assert b'Lcom/example/astra/ShakeRender;' in exporter
+                assert b'Lcom/example/astra/ShakePresets$Item;' in exporter
+                assert b'Lcom/example/astra/ShakePresets;' in after
                 assert b'Lcom/example/astra/PlaneRender;' in class_names(built.read('classes11.dex'))
                 assert b'astraBegin' in built.read('classes6.dex')
                 assert b'projectPreview' in after

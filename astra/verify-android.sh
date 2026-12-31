@@ -4,6 +4,7 @@
 set -euo pipefail
 # Select a fixed regression group. The marker is never run as a command.
 case "$(head -n1 astra/VERIFY)" in
+    "Astra 1.5 / effects") bash astra/check-effects.sh ;;
     "Astra 1.5 / filter cuts") set -- export ownership reverse camera ;;
     "Astra 1.5 / turns") set -- export ownership turn media playback movie rows ;;
     "Astra 1.5 / reverse") set -- export ownership overlap reverse camera photo ;;

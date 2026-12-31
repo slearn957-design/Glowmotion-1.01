@@ -42,9 +42,10 @@ javac --release 11 -d "$tmp/tests" "$src/CanvasGeometry.java" "$src/PreviewPolic
 java -cp "$tmp/tests" com.example.astra.Checks
 java -cp "$tmp/tests" com.example.astra.CameraChecks
 javac --release 11 -cp "$android:$tmp/kotlin.jar:$tmp/ffmpeg.jar" -d "$tmp/compiled" "$src"/*.java
-javac --release 11 -cp "$tmp/compiled:$android:$tmp/kotlin.jar" -d "$tmp/tests" astra/LayerChecks.java astra/KeySyncChecks.java
+javac --release 11 -cp "$tmp/compiled:$android:$tmp/kotlin.jar" -d "$tmp/tests" astra/LayerChecks.java astra/KeySyncChecks.java astra/ShakeChecks.java
 java -cp "$tmp/tests:$tmp/compiled:$android:$tmp/kotlin.jar" com.example.astra.LayerChecks
 java -cp "$tmp/tests:$tmp/compiled:$android:$tmp/kotlin.jar" com.example.astra.KeySyncChecks
+java -cp "$tmp/tests:$tmp/compiled:$android:$tmp/kotlin.jar" com.example.astra.ShakeChecks
 
 # Build updated classes11.dex
 jar cf "$tmp/changes.jar" -C "$tmp/compiled" .

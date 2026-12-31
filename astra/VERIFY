@@ -1,4 +1,5 @@
-Astra 1.5 / build 1
+Astra 1.5 / effects
+Check picker, clip and FX ownership, save, motion, alpha and encoded frames on the test emulator.
 Project selection handles and hit regions with the selected plane. Check live Android 15 editor pixels and encoded frames.
 Dismiss numerical input on tab switch and verify that the full reference card remains visible.
 Handle launcher interruptions during fresh emulator setup without skipping any editor assertion.
