@@ -54,6 +54,8 @@ jobs:
           test "$now" -lt 0600
           built="$(tr -d '\\r\\n' < "$RUNNER_TEMP/astra-built.sha256")"
           final="$(sha256sum 'out/Glowmotion Astra 1.5.apk' | cut -d' ' -f1)"
+          echo "built=$built final=$final"
+          ls -l "$RUNNER_TEMP"/astra-*.passed || true
           test "$built" = "$final"
           for suite in export selection overlap reverse camera photo; do
             proof="$RUNNER_TEMP/astra-$suite.passed"
