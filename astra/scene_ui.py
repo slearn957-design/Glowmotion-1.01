@@ -46,7 +46,7 @@ def frame():
         return tuple(p[::-1] if fmt==5 else p)
     return rgb
 def blue(p):
-    return p[2]>170 and p[0]<80 and p[1]<150
+    return len(p)>=3 and p[2]>170 and p[0]<80 and p[1]<150
 def red(p):
     return p[0]>160 and p[1]<110 and p[2]<110
 
