@@ -11,13 +11,23 @@ def diamond(nodes, minus):
     x2,y2=center('Next Point / Keyframe')
     x,y=(x1+x2)//2,(y1+y2)//2
     step=round((x2-x1)*.046)
-    data=adb("exec-out","screencap")
-    w,h,fmt,_=struct.unpack_from('<4I',data)
-    # Android's raw screencap may include row padding on the Android 15
-    # emulator. Derive the actual stride instead of assuming tightly packed
-    # rows; this only changes the test probe, not the rendered canvas.
+    # Android 15 can return one transient zero-length or truncated
+    # screencap while the Compose surface is being recreated. Retry the
+    # read before evaluating the actual canvas pixels.
+    data=None
+    for attempt in range(3):
+        candidate=adb("exec-out","screencap")
+        if len(candidate) >= 16:
+            w,h,fmt,_=struct.unpack_from('<4I',candidate)
+            payload=len(candidate)-16
+            if payload >= 4*w*h and payload % (4*h) == 0 and fmt in (1,2,5):
+                data=candidate
+                break
+        time.sleep(.2)
+    assert data is not None, "valid Android screencap unavailable after retries"
+    # Android's raw screencap may include row padding. Derive the actual
+    # stride instead of assuming tightly packed rows.
     payload=len(data)-16
-    assert payload >= 4*w*h and payload % (4*h) == 0 and fmt in (1,2,5)
     stride=payload//(4*h)
     def white(dx,dy):
         i=16+4*((y+dy)*stride+x+dx)
