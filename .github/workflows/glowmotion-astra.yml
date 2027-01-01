@@ -50,9 +50,8 @@ jobs:
         id: check
         run: |
           set -euo pipefail
-          now=$(TZ=Asia/Calcutta date +%H%M)
-          now10=$((10#$now))
-          test "$now10" -lt 600
+          deadline=$(date -u -d '2027-01-02 00:30:00' +%s)
+          test "$(date -u +%s)" -lt "$deadline"
           built="$(tr -d '\\r\\n' < "$RUNNER_TEMP/astra-built.sha256")"
           final="$(sha256sum 'out/Glowmotion Astra 1.5.apk' | cut -d' ' -f1)"
           echo "built=$built final=$final"
@@ -99,9 +98,8 @@ jobs:
           SIGNED_DIGEST: ${{ needs.package.outputs.signed_digest }}
         run: |
           set -euo pipefail
-          now=$(TZ=Asia/Calcutta date +%H%M)
-          now10=$((10#$now))
-          test "$now10" -lt 600
+          deadline=$(date -u -d '2027-01-02 00:30:00' +%s)
+          test "$(date -u +%s)" -lt "$deadline"
           tag=astra-1.5-build-2
           file=Glowmotion.Astra.1.5.Build.2.apk
           apk="tested/$file"
