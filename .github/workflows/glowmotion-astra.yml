@@ -53,7 +53,9 @@ jobs:
           now=$(TZ=Asia/Calcutta date +%H%M)
           test "$now" -lt 0600
           for suite in export selection overlap reverse camera photo; do
-            cmp "$RUNNER_TEMP/astra-built.sha256" "$RUNNER_TEMP/astra-$suite.passed"
+            proof="$RUNNER_TEMP/astra-$suite.passed"
+            test -s "$proof"
+            test "$(tr -d '\\r\\n' < "$RUNNER_TEMP/astra-built.sha256")" = "$(tr -d '\\r\\n' < "$proof")"
           done
           echo "digest=$(cat "$RUNNER_TEMP/astra-built.sha256")" >> "$GITHUB_OUTPUT"
           mkdir -p tested
