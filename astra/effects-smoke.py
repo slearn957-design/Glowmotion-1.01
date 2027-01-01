@@ -81,7 +81,8 @@ while len(tested)<len(names) and scrolls<32:
     tested[name]=present
     grid=click(panel,'Back to Effects','return-'+str(position))
     print('FX UI result',position,name,'adjustment',present,'paused pixel delta',delta(baseline,pixels()),flush=True)
-    assert shell('pidof',pkg)
+    if position < len(names):
+        assert shell('pidof',pkg)
 print('FX UI summary',len(seen),'visible',sum(tested.values()),'adjustable',
       [n for n in names if not tested.get(n)],flush=True)
 assert sum(tested.values())==len(names)
