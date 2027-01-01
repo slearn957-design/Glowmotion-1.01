@@ -45,7 +45,14 @@ def scroll(nodes):
 clip=load_clip(str(root/'fxinput.mp4'),'MotionChart')
 grid=click(reveal(clip),'Effects','effects-menu')
 if has(grid,'Back to Effects'):grid=click(grid,'Back to Effects','to-grid')
-baseline=pixels()
+# Android 15 can return one or two transitional black frames immediately after the
+# effects sheet opens. Settle and retry before declaring the preview empty.
+baseline=[]
+for attempt in range(8):
+    baseline=pixels()
+    if max(baseline)-min(baseline)>145:
+        break
+    time.sleep(.75)
 assert max(baseline)-min(baseline)>145,'Empty preview'
 seen=set()
 tested={}
