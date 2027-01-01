@@ -51,7 +51,8 @@ jobs:
         run: |
           set -euo pipefail
           now=$(TZ=Asia/Calcutta date +%H%M)
-          test "$now" -lt 0600
+          now10=$((10#$now))
+          test "$now10" -lt 600
           built="$(tr -d '\\r\\n' < "$RUNNER_TEMP/astra-built.sha256")"
           final="$(sha256sum 'out/Glowmotion Astra 1.5.apk' | cut -d' ' -f1)"
           echo "built=$built final=$final"
@@ -99,7 +100,8 @@ jobs:
         run: |
           set -euo pipefail
           now=$(TZ=Asia/Calcutta date +%H%M)
-          test "$now" -lt 0600
+          now10=$((10#$now))
+          test "$now10" -lt 600
           tag=astra-1.5-build-2
           file=Glowmotion.Astra.1.5.Build.2.apk
           apk="tested/$file"
