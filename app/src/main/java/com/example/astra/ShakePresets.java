@@ -66,9 +66,31 @@ public final class ShakePresets {
     /** A selected effect in the UI is never an implicit effect on some other clip. */
     public static String legacyOnly(String name) { return known(name) ? "None" : name; }
 
+    /** Normalize the editor duration for every shake row. The timeline and bottom
+     * controls use the same half-second to five-second inclusive range. */
+    public static float clampDuration(float seconds) {
+        if (!Float.isFinite(seconds)) return 1f;
+        return Math.max(0.5f, Math.min(5f, seconds));
+    }
+
     public static float newDuration(String name, float original) {
         Style s = styles.get(name);
-        return s != null && s.impact() ? 1f : original;
+        if (s != null && s.impact()) return 1f;
+        return clampDuration(original);
+    }
+
+    public static float startForDuration(float playhead, float clipStart, float clipEnd,
+                                         float requestedDuration) {
+        float start = Math.max(clipStart, Math.min(playhead, clipEnd));
+        float duration = clampDuration(requestedDuration);
+        if (clipEnd <= clipStart) return clipStart;
+        return Math.min(start, Math.max(clipStart, clipEnd - duration));
+    }
+
+    public static float endForDuration(float start, float clipStart, float clipEnd,
+                                       float requestedDuration) {
+        float safeStart = Math.max(clipStart, Math.min(start, clipEnd));
+        return Math.min(clipEnd, safeStart + clampDuration(requestedDuration));
     }
 
     // Implemented by both TimelineClip and LayerExportSpec in the editor.
