@@ -18,5 +18,9 @@ if ! command -v ffmpeg >/dev/null; then
 fi
 python3 astra/verify-effects.py || rc=1
 adb shell cmd uimode night no
-ASTRA_SUITE=effects python3 -u astra/effects-smoke.py || rc=1
+ASTRA_SUITE=effects python3 -u astra/shake-smoke.py || rc=1
+python3 astra/controls-evidence.py || rc=1
+if [[ "${1:-all}" != controls ]]; then
+    ASTRA_SUITE=effects python3 -u astra/effects-smoke.py || rc=1
+fi
 exit "$rc"

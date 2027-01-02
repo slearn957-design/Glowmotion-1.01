@@ -8,6 +8,10 @@ import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
+import android.graphics.Shader;
+import android.graphics.RadialGradient;
+import android.graphics.LinearGradient;
+import android.graphics.BitmapShader;
 
 import static com.example.astra.ShakePresets.*;
 
@@ -63,7 +67,14 @@ public final class ShakeRender {
             boolean warp = (Math.abs(f.wave)+f.tearX+f.tearY) > .0005f;
 
             // Keep accumulation and light passes off the underlying tracks.
-            if (soft || glow || echo || flash) c.saveLayer(0,0,w,h,null);
+            boolean finish=f.cold+f.rgb+f.edge+f.vignette+f.crt+f.grain+f.invert+f.mirror>0;
+            if (soft || glow || echo || flash || finish) c.saveLayer(0,0,w,h,null);
+            if(f.invert>0){
+                float a=Math.min(1,f.invert),k=1-2*a,b=a*255;
+                Paint p=new Paint();p.setColorFilter(new ColorMatrixColorFilter(new float[]{
+                    k,0,0,0,b,0,k,0,0,b,0,0,k,0,b,0,0,0,1,0}));
+                c.saveLayer(0,0,w,h,p);
+            }
             Rect bounds = new Rect();
             Paint blend = null;
             if (soft || glow || echo) blend = new Paint();
@@ -122,11 +133,62 @@ public final class ShakeRender {
                     }
                 } finally { c.restoreToCount(halo); }
             }
+            if(finish)finish(c,w,h,f,content);
             if (flash) {
                 int white = (Math.round(255*clamp(f.flash,0,.55f))<<24) | 0x00ffffff;
                 c.drawColor(white,PorterDuff.Mode.SRC_ATOP);
             }
         } finally { c.restoreToCount(outer); }
+    }
+
+    // A small tiled texture avoids thousands of per-frame draw calls.
+    private static final ThreadLocal<BitmapShader> grainTexture=new ThreadLocal<>();
+    private static int tint(float a,int rgb){return (Math.round(255*clamp(a,0,1))<<24)|rgb;}
+    private static void finish(Canvas c,float w,float h,Frame f,Runnable content){
+        Paint p=new Paint();p.setXfermode(ATOP);
+        if(f.mirror>0){
+            int mark=c.save();
+            try{
+                c.clipRect(w/2,0,w,h);
+                p.setAlpha(Math.round(255*clamp(f.mirror,0,1)));
+                c.saveLayer(0,0,w,h,p);
+                c.scale(-1,1,w/2,h/2);content.run();
+            }finally{c.restoreToCount(mark);}
+            p.setAlpha(255);
+        }
+        if(f.cold>0)c.drawColor(tint(.28f*f.cold,0x06b6d4),PorterDuff.Mode.SRC_ATOP);
+        if(f.rgb>0)c.drawColor(tint(.17f*f.rgb,0xff0080),PorterDuff.Mode.SRC_ATOP);
+        if(f.edge>0){
+            int bright=tint(.43f*f.edge,0xffffff);
+            p.setShader(new LinearGradient(0,0,w,0,new int[]{bright,0xffffff,bright},null,Shader.TileMode.CLAMP));
+            c.drawRect(0,0,w,h,p);
+        }
+        if(f.vignette>0){
+            p.setShader(new RadialGradient(w/2,h/2,(float)Math.hypot(w,h)*.5f,
+                new int[]{0,0,tint(f.vignette,0)},new float[]{0,.35f,1},Shader.TileMode.CLAMP));
+            c.drawRect(0,0,w,h,p);
+        }
+        if(f.crt>0){
+            p.setShader(null);
+            p.setColor(tint(.42f*f.crt,0x041714));
+            float step=Math.max(3,h/180f);
+            for(float y=0;y<h;y+=step)c.drawRect(0,y,w,y+step*.45f,p);
+            c.drawColor(tint(.13f*f.crt,0x23ffcf),PorterDuff.Mode.SRC_ATOP);
+        }
+        if(f.grain>0){
+            BitmapShader texture=grainTexture.get();
+            if(texture==null){
+                int[] dots=new int[64*64];java.util.Random rng=new java.util.Random(431);
+                for(int i=0;i<dots.length;i++)dots[i]=0xff000000|rng.nextInt(256)*0x010101;
+                texture=new BitmapShader(Bitmap.createBitmap(dots,64,64,Bitmap.Config.ARGB_8888),
+                        Shader.TileMode.REPEAT,Shader.TileMode.REPEAT);
+                grainTexture.set(texture);
+            }
+            Matrix phase=new Matrix();phase.setTranslate(f.seed*17,f.seed*7);
+            texture.setLocalMatrix(phase);
+            p.setShader(texture);p.setAlpha(Math.round(255*clamp(.3f*f.grain,0,1)));
+            c.drawRect(0,0,w,h,p);
+        }
     }
 
     private static int samples(Frame f) {

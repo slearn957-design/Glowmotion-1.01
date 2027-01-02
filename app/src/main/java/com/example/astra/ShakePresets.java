@@ -103,14 +103,24 @@ public final class ShakePresets {
         List<Item> getEffectClips();
     }
 
-    /** Keep adjustment rows intact. Only the new FX rows need the extra export path. */
+    static boolean supported(String name){
+        if(known(name))return true;
+        if(name==null)return false;
+        switch(name){
+            case "Shake":case "Blur":case "Cold Blue":case "RGB Glitch":
+            case "Edge Flash":case "Glow":case "Vignette":case "Retro CRT":
+            case "Film Grain":case "Zoom Blur":case "Invert":case "Mirror":return true;
+            default:return false;
+        }
+    }
+    /** All timed effects, with their original IDs and explicit targets. */
     public static List<?> exportRows(Editor editor) {
         List<FilterLayers.Clip> adjustments = editor.getAdjustmentClips();
         List<Item> fx = editor.getEffectClips();
         if (fx == null || fx.isEmpty()) return adjustments;
         List<Object> out = new ArrayList<>(adjustments);
         for (Item item : fx) {
-            if ("effect".equals(item.getTrackType()) && known(item.getEffectName())) out.add(item);
+            if ("effect".equals(item.getTrackType()) && supported(item.getEffectName())) out.add(item);
         }
         return out;
     }
@@ -140,7 +150,7 @@ public final class ShakePresets {
         Editor editor = (Editor)state;
         List<Item> fx = ShakeEdits.preview(editor,editor.getEffectClips());
         if (fx == null || fx.isEmpty()) {
-            if (!known(owner.getEffectName())) return null;
+            if (!supported(owner.getEffectName())) return null;
             return collect(owner, fx, null, editor.getHiddenTracks(), state.getCurrentTimeSecs());
         }
         return collect(owner, fx, editor.getOrderedLayerTokens(), editor.getHiddenTracks(),
@@ -161,7 +171,7 @@ public final class ShakePresets {
         for (Object row : rows) {
             if (!(row instanceof Item)) continue;
             Item fx = (Item)row;
-            if (!"effect".equals(fx.getTrackType()) || !known(fx.getEffectName()) || hidden(fx)) continue;
+            if (!"effect".equals(fx.getTrackType()) || !supported(fx.getEffectName()) || hidden(fx)) continue;
             List<String> targets = fx.getTargetLayerIds();
             if (targets != null && !targets.isEmpty()) {
                 if (!targets.contains(ownerId) && !targets.contains(kind)
@@ -178,6 +188,8 @@ public final class ShakePresets {
         float x, y, zoom, roll;
         float smearX, smearY, lens, radial, echo, glow, flash;
         float wave, phase, tearX, tearY, tearPhase;
+        float cold, rgb, edge, vignette, crt, grain, invert, mirror;
+        int seed;
     }
 
     static float clamp(float x, float low, float high) { return Math.max(low, Math.min(x, high)); }
@@ -193,12 +205,34 @@ public final class ShakePresets {
 
     private static Frame sample(Frame frame, Item item, float time) {
         Style style = styles.get(item.getEffectName());
-        if (style == null || !Shots.active(time, item.getStartSecs(), item.getDurationSecs())) return frame;
+        if (!supported(item.getEffectName()) || !Shots.active(time, item.getStartSecs(), item.getDurationSecs())) return frame;
         float t = time - item.getStartSecs();
-        float strength = item.getEffectIntensity() / 100f;
-        if (!(strength > 0) || !Float.isFinite(t) || (style.impact() && t >= 1)) return frame;
+        float strength = Math.min(1f,item.getEffectIntensity()/100f);
+        if (!(strength > 0) || !Float.isFinite(t)) return frame;
+        if(style!=null && style.impact() && t>=1){
+            // Old clip-owned impacts have a single kick. A timed strip can
+            // repeat the kick over its explicitly chosen duration.
+            if(!"effect".equals(item.getTrackType())||item.getTargetLayerIds().isEmpty())return frame;
+            t=cycle(t,1);
+        }
         if (frame == null) frame = new Frame();
-        apply(frame, style, t, Math.min(1f,strength));
+        if(style!=null)apply(frame,style,t,strength);
+        else {
+            switch(item.getEffectName()){
+                case "Shake":frame.x+=.042f*strength*sin(8*t+.15f);frame.y+=.028f*strength*sin(11*t+.28f);break;
+                case "Blur":frame.lens+=.036f*strength;break;
+                case "Cold Blue":frame.cold+=strength;break;
+                case "RGB Glitch":frame.rgb+=strength;break;
+                case "Edge Flash":frame.edge+=strength;break;
+                case "Glow":frame.glow+=strength;break;
+                case "Vignette":frame.vignette+=strength;break;
+                case "Retro CRT":frame.crt+=strength;break;
+                case "Film Grain":frame.grain+=strength;frame.seed=(int)Math.floor(24*t+.001);break;
+                case "Zoom Blur":frame.radial+=.24f*strength;break;
+                case "Invert":frame.invert+=strength;break;
+                case "Mirror":frame.mirror+=strength;break;
+            }
+        }
         return frame;
     }
 
@@ -222,7 +256,7 @@ public final class ShakePresets {
                 f.wave += a*.036f;
                 f.phase += t*4.5f;
                 f.tearX += a*.075f*kick;
-                f.tearPhase += (float)Math.floor(t*18);
+                f.tearPhase += (float)Math.floor(t*18+.001f);
                 break;
             case RADIAL_FLASH:
                 // One short exposure lift per pulse, never a full-frame strobe.
@@ -260,7 +294,7 @@ public final class ShakePresets {
                 f.x += a*.016f*sin(11.25f*t+.06f);
                 f.y += a*.035f*sin(9.9f*t);
                 f.tearY += a*.066f*(.45f+.55f*kick);
-                f.tearPhase += (float)Math.floor(t*21);
+                f.tearPhase += (float)Math.floor(t*21+.001f);
                 break;
             case LENS:
                 f.x += a*.028f*sin(4.8f*t+.13f);
@@ -277,7 +311,7 @@ public final class ShakePresets {
                 f.x += a*.058f*burst*sin(9.6f*t+.22f);
                 f.y += a*.019f*burst*sin(7.1f*t);
                 f.tearX += a*.105f*burst;
-                f.tearPhase += (float)Math.floor(t*24);
+                f.tearPhase += (float)Math.floor(t*24+.001f);
                 break;
             case TWITCH:
                 float jerk = pulse(beat, .048f, .041f) - .65f*pulse(beat, .14f, .032f)

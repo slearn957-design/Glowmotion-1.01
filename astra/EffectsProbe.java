@@ -66,8 +66,73 @@ public final class EffectsProbe extends ExportProbe {
         check(name.equals(call(active,"getEffectName")),"name "+call(active,"getEffectName"));
         check(Math.abs((float)call(active,"getEffectIntensity")-intensity)<.01,"intensity");
     }
+    static Method bridge(String name,int argc)throws Exception{
+        return find(Class.forName("com.example.astra.ShakeEdits"),name,argc);
+    }
+    static void timed(int i,String kind,boolean separate)throws Exception{
+        String name=NAMES[i];
+        Object e=editor(kind,!separate),h=holder.getConstructor(state).newInstance(e);
+        String getter=kind.equals("main")?"getMainClips":"getOverlayClips";
+        Object source=((List<?>)call(e,getter)).get(0);
+        call(source,"setCropLeft",17f);
+        call(source,"setScale",1.4f);
+        call(e,"setCurrentTimeSecs",1.75f);
+        if(separate)click.invoke(null,h,name);
+        else{
+            // app_process has no Activity. Exercise the same draft and Apply
+            // calls here and the real button in the installed app UI suite.
+            Object draft=bridge("create",2).invoke(null,e,name);
+            check(draft!=null&&((List<?>)call(e,"getEffectClips")).isEmpty(),"uncommitted row");
+            bridge("commit",4).invoke(null,e,draft,"Add",false);
+        }
+        Object row=call(e,"getSelectedClip");
+        check(row!=null&&name.equals(call(row,"getEffectName"))&&"effect".equals(call(row,"getTrackType")),"shake clip");
+        check((float)call(row,"getStartSecs")==1.75f&&(float)call(row,"getDurationSecs")==1f,"time default");
+        check(List.of("clip:card").equals(call(row,"getTargetLayerIds")),"target IDs");
+        check(((List<?>)rows.invoke(null,e)).contains(row),"exported FX");
+        check(preview.invoke(null,e,"card")!=null,"live preview");
+        call(e,"setCurrentTimeSecs",2.75f);
+        check(preview.invoke(null,e,"card")==null,"exact end");
+        call(e,"setCurrentTimeSecs",1.74f);
+        check(preview.invoke(null,e,"card")==null,"before");
+        call(e,"setCurrentTimeSecs",1.75f);
+        Object draft=bridge("copy",1).invoke(null,row);
+        call(draft,"setEffectIntensity",0f);
+        Method stage=Arrays.stream(Class.forName("com.example.astra.ShakeEdits").getDeclaredMethods())
+            .filter(m->m.getName().equals("preview")&&m.getParameterTypes()[1].getSimpleName().equals("Row")).findFirst().get();
+        stage.setAccessible(true);
+        stage.invoke(null,e,draft);check(preview.invoke(null,e,"card")==null,"draft zero");
+        stage.invoke(null,e,null);check(preview.invoke(null,e,"card")!=null,"cancel draft");
+        call(draft,"setEffectIntensity",37f);
+        bridge("commit",4).invoke(null,e,draft,"Edit",false);
+        check((float)call(row,"getEffectIntensity")==70f,"history alias");
+        snapshot(draft,name,37f);
+        call(e,"performUndo");check((float)call(((List<?>)call(e,"getEffectClips")).get(0),"getEffectIntensity")==70f,"undo intensity");
+        call(e,"performRedo");
+        Object edited=((List<?>)call(e,"getEffectClips")).get(0);
+        check((float)call(edited,"getEffectIntensity")==37f,"redo intensity");
+        check((float)call(source,"getCropLeft")==17f&&(float)call(source,"getScale")==1.4f&&"None".equals(call(source,"getEffectName")),"source changed");
+        Object saved=save.invoke(pm,List.of(edited));
+        List<?> loaded=(List<?>)load.invoke(pm,null,new org.json.JSONArray(saved.toString()),new ArrayList<>());
+        check(loaded.size()==1&&call(edited,"getTextContent").equals(call(loaded.get(0),"getTextContent")),"restore link");
+        check(List.of("clip:card").equals(call(loaded.get(0),"getTargetLayerIds")),"restore targets");
+        call(e,"setEffectClips",loaded);
+        Object moved=DeviceChecks.media("card",kind,false);
+        call(moved,"setStartSecs",2f);call(moved,"setDurationSecs",7f);
+        call(e,kind.equals("main")?"setMainClips":"setOverlayClips",List.of(moved));
+        Object projected=((List<?>)call(e,"getEffectClips")).get(0);
+        check((float)call(projected,"getStartSecs")== (separate?1.75f:3.75f),"follow move");
+        bridge("action",3).invoke(null,e,projected,"Duplicate");
+        List<?> copies=(List<?>)call(e,"getEffectClips");
+        check(copies.size()==2&&!call(copies.get(0),"getId").equals(call(copies.get(1),"getId")),"duplicate");
+        bridge("action",3).invoke(null,e,copies.get(1),"Delete");
+        check(((List<?>)call(e,"getEffectClips")).size()==1,"delete duplicate");
+        call(e,kind.equals("main")?"setMainClips":"setOverlayClips",List.of(DeviceChecks.media("other",kind,false)));
+        check(preview.invoke(null,e,"other")==null,"retarget after deletion");
+    }
     static void apply(int i,String kind,boolean separate)throws Exception{
         String name=NAMES[i];
+        if(i<=NEW){timed(i,kind,separate);return;}
         Object e=editor(kind,!separate),hld=holder.getConstructor(state).newInstance(e);
         String getter=kind.equals("main")?"getMainClips":"getOverlayClips";
         Object orig=((List<?>)call(e,getter)).get(0);
@@ -79,24 +144,11 @@ public final class EffectsProbe extends ExportProbe {
         if(separate){
             check(Objects.equals(old,call(((List<?>)call(e,getter)).get(0),"getEffectName")),"leaked into video");
             check(((List<?>)call(e,"getEffectClips")).size()==1,"duplicate layer");
-            if(i<NEW)check(((List<?>)rows.invoke(null,e)).contains(owner),"missing from export snapshot");
+            check(((List<?>)rows.invoke(null,e)).contains(owner),"missing from export snapshot");
         }
-        if(i<NEW)check(preview.invoke(null,e,"card")!=null,"missing preview after picker");
+
         level.invoke(null,hld,37f);
         snapshot(call(e,"getSelectedClip"),name,37f);
-        if(i<NEW){
-            level.invoke(null,hld,0f);
-            check(preview.invoke(null,e,"card")==null,"nonzero at zero");
-            level.invoke(null,hld,70f);
-            call(e,"performUndo");
-            check(preview.invoke(null,e,"card")==null,"undo");
-            call(e,"performRedo");
-            check(preview.invoke(null,e,"card")!=null,"redo");
-            if(separate){
-                call(e,"setCurrentTimeSecs",5.5f);
-                check(preview.invoke(null,e,"card")==null,"after FX end");
-            }
-        }
     }
     static Bitmap chart(){
         Bitmap b=card(w,h,0xff3c4968);
@@ -194,6 +246,7 @@ public final class EffectsProbe extends ExportProbe {
         }
         call(ed,"setEffectClips",list);
         List<?> exported=(List<?>)rows.invoke(null,ed);
+        check(exported.size()==NAMES.length,"omitted effect rows");
         System.out.println("FX snapshot rows "+exported.size()+" of "+list.size());
         for(Object row:exported){
             String id=(String)call(row,"getId");

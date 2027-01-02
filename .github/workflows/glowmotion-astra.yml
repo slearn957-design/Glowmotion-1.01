@@ -29,6 +29,9 @@ jobs:
       - name: Select verification mode
         id: mode
         run: |
+          if grep -Fxq 'Astra 1.5 / controls' astra/VERIFY; then
+            echo 'controls=true' >> "$GITHUB_OUTPUT"
+          fi
           if grep -Fxq 'Astra 1.5 / assembly' astra/VERIFY; then
             echo 'assembly=true' >> "$GITHUB_OUTPUT"
           fi
@@ -56,7 +59,7 @@ jobs:
           disable-animations: true
           script: bash astra/verify-android.sh export selection overlap reverse camera photo
       - name: Verify signed APK after all tests and before the deadline
-        if: steps.mode.outputs.assembly != 'true'
+        if: steps.mode.outputs.assembly != 'true' && steps.mode.outputs.controls != 'true'
         id: check
         run: |
           set -euo pipefail
@@ -68,7 +71,7 @@ jobs:
           echo "built=$built final=$final"
           ls -l "$RUNNER_TEMP"/astra-*.passed || true
           test "$built" = "$final"
-          for suite in export selection overlap reverse camera photo; do
+          for suite in effects export selection overlap reverse camera photo; do
             proof="$RUNNER_TEMP/astra-$suite.passed"
             test -s "$proof"
             observed="$(tr -d '\r\n' < "$proof")"

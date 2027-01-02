@@ -2,6 +2,7 @@
 set -euo pipefail
 export ASTRA_SUITE="${1:?suite required}"
 case "$ASTRA_SUITE" in
+  effects) bash astra/check-effects.sh ;;
   export) status=0
           bash astra/device-checks.sh || status=1
           bash astra/export-test.sh || status=1
