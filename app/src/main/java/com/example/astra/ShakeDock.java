@@ -241,7 +241,7 @@ final class ShakeDock {
             for(Map.Entry<String,TextView> t:tiles.entrySet()){
                 boolean on=ids.contains(t.getKey());
                 style(t.getValue(),on);
-                t.getValue().setCompoundDrawablesWithIntrinsicBounds(0,0,new Mark(on),0);
+                t.getValue().setCompoundDrawablesWithIntrinsicBounds(null,null,new Mark(on),null);
             }
         }
     }
