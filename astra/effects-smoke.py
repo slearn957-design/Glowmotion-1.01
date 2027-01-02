@@ -57,7 +57,7 @@ assert max(baseline)-min(baseline)>145,'Empty preview'
 seen=set()
 tested={}
 scrolls=0
-while len(tested)<len(names) and scrolls<32:
+while len(tested)<len(names) and scrolls<96:
     page=tiles(grid)
     seen.update(page)
     visible=[k for k in names if k in page and k not in tested]
@@ -73,6 +73,21 @@ while len(tested)<len(names) and scrolls<32:
     print('FX UI tap',position,name,page[name],flush=True)
     tap(grid,'^'+re.escape(name)+'$')
     panel=inspect('panel-'+str(position))
+    if position<=18:
+        # The 17 authored styles and Camera Shake now have a timed editor.
+        # The Cancel button must return to the grid without committing a strip.
+        assert has(panel,'Cancel') and has(panel,'Apply'),name
+        assert all(has(panel,label) for label in ('0.5 s','1 s','2 s','5 s')),name
+        timed=[n for n in panel if n.get('content-desc','').startswith('Shake range ')]
+        assert len(timed)==1,name
+        present=any(n.get('text','').startswith('Start ') and 'End ' in n.get('text','') for n in panel)
+        assert present,name
+        tested[name]=present
+        print('FX timed panel',name,timed[0].get('content-desc'),'paused pixel delta',delta(baseline,pixels()),flush=True)
+        grid=click(panel,'Cancel','return-'+str(position))
+        assert not any(n.get('content-desc','').startswith('Shake strip ') for n in grid)
+        assert shell('pidof',pkg)
+        continue
     if not has(panel,'Back to Effects') and name in tiles(panel):
         # Retry a partially clipped label only if the grid is still open.
         l,t,r,b=tiles(panel)[name]

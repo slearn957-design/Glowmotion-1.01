@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   package:
-    if: github.repository == 'slearn957-design/Glowmotion-1.01' && github.ref == 'refs/heads/glowmotion-astra-1.0'
+    if: github.repository == 'slearn957-design/Glowmotion-1.01' && github.ref == 'refs/heads/glowmotion-astra-1.0' && github.event.head_commit.message != 'Publish verified Glowmotion Astra 1.5 Build 3'
     runs-on: ubuntu-latest
     timeout-minutes: 66
     outputs:
@@ -71,6 +71,7 @@ jobs:
           echo "built=$built final=$final"
           ls -l "$RUNNER_TEMP"/astra-*.passed || true
           test "$built" = "$final"
+          test "$(head -1 astra/VERIFY)" = "Astra 1.5 / effects"
           for suite in effects export selection overlap reverse camera photo; do
             proof="$RUNNER_TEMP/astra-$suite.passed"
             test -s "$proof"
@@ -81,4 +82,56 @@ jobs:
           mkdir -p tested
           cp 'out/Glowmotion Astra 1.5.apk' tested/Glowmotion.Astra.1.5.Build.3.apk
           echo "$(cat "$RUNNER_TEMP/astra-built.sha256")  tested/Glowmotion.Astra.1.5.Build.3.apk" | sha256sum -c -
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs tested/Glowmotion.Astra.1.5.Build.3.apk
+          cp "$RUNNER_TEMP"/astra-*.passed tested/
+          printf '%s\n' "$GITHUB_SHA" > tested/commit
+          printf '%s\n' "$final" > tested/digest
+          signer() {
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$1" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}'
+          }
+          signer tested/Glowmotion.Astra.1.5.Build.3.apk > tested/signer
+          grep -Eq '^[a-f0-9]{64}$' tested/signer
+          for n in 1 2; do
+            old="$RUNNER_TEMP/old-$n.apk"
+            curl -fsSL --retry 2 --max-time 90 "https://github.com/$GITHUB_REPOSITORY/releases/download/astra-1.5-build-$n/Glowmotion.Astra.1.5.Build.$n.apk" -o "$old"
+            if [[ "$n" == 1 ]]; then
+              expected=08e32f642bcc37588b98d095c993191daf6ad83956e2a57d600b282f9e16a15b
+            else
+              expected=4e56b4db3f9cb939fcd7103dd884647843233038391f2ceed6fe8a7d662cd21f
+            fi
+            echo "$expected  $old" | sha256sum -c -
+            "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$old" > "$RUNNER_TEMP/badging"
+            grep -F "name='com.aistudio.glowmation.astra8' versionCode='47'" "$RUNNER_TEMP/badging"
+            signer "$old" > "tested/signer-$n"
+            grep -Eq '^[a-f0-9]{64}$' "tested/signer-$n"
+            if cmp -s tested/signer "tested/signer-$n"; then
+              echo "Build $n certificate matches"
+            else
+              echo "Build $n signature mismatch, in-place upgrade unavailable"
+            fi
+          done
+          test "$(date -u +%s)" -lt "$((deadline-360))"
+      - uses: actions/upload-artifact@v4
+        if: steps.check.outcome == 'success' && steps.check.outputs.digest != '' && github.event_name == 'push'
+        with:
+          name: tested-build-3-${{ github.sha }}
+          path: tested/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.repository == 'slearn957-design/Glowmotion-1.01' && github.ref == 'refs/heads/glowmotion-astra-1.0' && github.event_name == 'push' && github.event.head_commit.message == 'Publish verified Glowmotion Astra 1.5 Build 3'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify candidate and promote exact signed bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash astra/publish-shake.sh
