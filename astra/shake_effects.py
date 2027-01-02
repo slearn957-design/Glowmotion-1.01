@@ -1,5 +1,6 @@
 """Wire the shake library to the shipped editor without changing project schema or APK metadata."""
 import re
+import shake_controls
 from filters46 import method, single, implement, start, state, holder, tc, s, o, base
 
 presets = 'Lcom/example/astra/ShakePresets'
@@ -41,12 +42,10 @@ def picker(ui):
     # Route the tap through one native history action. The old click handler
     # first resets blur and shake on whichever clip is under the playhead,
     # even if the intended target is a new FX row.
-    data = method(data, click, lambda m: start(m, f"""    invoke-static {{p1}}, {api}->known({s})Z
+    data = method(data, click, lambda m: start(m, f"""    invoke-static {{p1}}, {shake_controls.edits};->timed({s})Z
     move-result v0
     if-eqz v0, :original_effect
-    invoke-virtual {{p0}}, {holder}->getOnAddEffectLayer(){fn}
-    move-result-object v0
-    invoke-interface {{v0,p1}}, {fn}->invoke({o}){o}
+    invoke-virtual {{p0,p1}}, {holder}->astraPickShake({s})V
     sget-object v0, {unit}->INSTANCE:{unit}
     return-object v0
     :original_effect"""))
@@ -169,7 +168,13 @@ def preview(ui):
     .locals 2
     if-eqz p0, :flat
     instance-of v0, p1, {s}
+    if-nez v0, :string_id
+    instance-of v0,p1,{tc}
     if-eqz v0, :flat
+    check-cast p1,{tc}
+    invoke-virtual {{p1}}, {tc}->getId(){s}
+    move-result-object p1
+    :string_id
     check-cast p1, {s}
     invoke-static {{p0,p1}}, {api}->preview({shots}{s}){frame}
     move-result-object v0
@@ -250,3 +255,4 @@ def install(root):
     owners(ui,util)
     preview(ui)
     export(ui,util)
+    shake_controls.install(ui)

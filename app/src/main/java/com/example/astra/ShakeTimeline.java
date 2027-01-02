@@ -1,73 +1,42 @@
 package com.example.astra;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
-
-/**
- * Pure timeline state for an independent shake row.
- *
- * The APK patch uses this class as the single source of truth for duration,
- * target ownership and row actions. It deliberately contains no Android or
- * Compose types, so editor and export can share the exact same rules.
- */
+/** Integer millisecond edit range shared by the dock, timeline and the owner projection.
+ * Source offsets do not change when a whole clip moves. Trim changes both its in point
+ * and its source offset, so the shake stays with the same source frames. */
 public final class ShakeTimeline {
-    public enum Action { EDIT, TRIM, DUPLICATE, DELETE, LAYERS }
+    public static final int MIN = 500, MAX = 5000, DEFAULT = 1000;
+    public final int low, high;
+    public int start, end;
+    static int clamp(int x, int a, int b) { return Math.max(a, Math.min(b, x)); }
 
-    private final String id;
-    private final String preset;
-    private float start;
-    private float duration;
-    private final LinkedHashSet<String> targets = new LinkedHashSet<>();
-
-    public ShakeTimeline(String id, String preset, float start, float duration,
-                         Iterable<String> targetIds) {
-        this.id = id == null ? "" : id;
-        this.preset = preset == null ? "" : preset;
-        this.start = Math.max(0f, start);
-        this.duration = ShakePresets.clampDuration(duration);
-        if (targetIds != null) {
-            for (String target : targetIds) {
-                if (target != null && !target.isEmpty()) targets.add(target);
-            }
-        }
+    public ShakeTimeline(int low, int high, int at, int duration) {
+        if (low < 0 || high - low < MIN) throw new IllegalArgumentException("Need 0.5 s of media");
+        this.low = low;
+        this.high = high;
+        start = clamp(at, low, high - MIN);
+        duration(duration);
     }
-
-    public String getId() { return id; }
-    public String getPreset() { return preset; }
-    public float getStart() { return start; }
-    public float getDuration() { return duration; }
-    public float getEnd() { return start + duration; }
-
-    public void setStart(float value) { start = Math.max(0f, value); }
-    public void setDuration(float value) { duration = ShakePresets.clampDuration(value); }
-
-    public List<String> getTargets() {
-        return Collections.unmodifiableList(new ArrayList<>(targets));
+    public static ShakeTimeline place(int low, int high, int playhead) {
+        return new ShakeTimeline(low, high, playhead, Math.min(DEFAULT, high - Math.max(low, playhead)));
     }
-
-    public void setTargets(Iterable<String> targetIds) {
-        targets.clear();
-        if (targetIds != null) {
-            for (String target : targetIds) {
-                if (target != null && !target.isEmpty()) targets.add(target);
-            }
-        }
+    public int length() { return end - start; }
+    public void duration(int value) {
+        int size = clamp(value, MIN, Math.min(MAX, high - low));
+        start = Math.min(start, high - size);
+        end = start + size;
     }
-
-    public void addTarget(String target) {
-        if (target != null && !target.isEmpty()) targets.add(target);
+    public void move(int value) {
+        int size = length();
+        start = clamp(value, low, high - size);
+        end = start + size;
     }
+    public void left(int value) { start = clamp(value, Math.max(low, end - MAX), end - MIN); }
+    public void right(int value) { end = clamp(value, start + MIN, Math.min(high, start + MAX)); }
 
-    public void removeTarget(String target) { targets.remove(target); }
-
-    public ShakeTimeline duplicate(String duplicateId) {
-        return new ShakeTimeline(duplicateId, preset, start, duration, targets);
-    }
-
-    public boolean appliesTo(String targetId) {
-        return targets.isEmpty() || targets.contains(targetId);
+    // Intersect a saved source interval with the trimmed owner, preserving a valid handle span.
+    static ShakeTimeline follow(int low, int high, int from, int size) {
+        if (high - low < MIN) return null;
+        int a = clamp(from, low, high - MIN);
+        return new ShakeTimeline(low, high, a, clamp(from + size, a + MIN, high) - a);
     }
 }

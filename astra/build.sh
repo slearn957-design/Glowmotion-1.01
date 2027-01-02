@@ -41,6 +41,8 @@ unzip -p "$tmp/ffmpeg.aar" classes.jar > "$tmp/ffmpeg.jar"
 javac --release 11 -d "$tmp/tests" "$src/CanvasGeometry.java" "$src/PreviewPolicy.java" "$src/ProjectFiles.java" astra/Checks.java "$src/CameraKeys.java" astra/CameraChecks.java
 java -cp "$tmp/tests" com.example.astra.Checks
 java -cp "$tmp/tests" com.example.astra.CameraChecks
+javac --release 11 -d "$tmp/tests" "$src/ShakeTimeline.java" astra/ShakeRangeChecks.java
+java -cp "$tmp/tests" com.example.astra.ShakeRangeChecks
 javac --release 11 -cp "$android:$tmp/kotlin.jar:$tmp/ffmpeg.jar" -d "$tmp/compiled" "$src"/*.java
 javac --release 11 -cp "$tmp/compiled:$android:$tmp/kotlin.jar" -d "$tmp/tests" astra/LayerChecks.java astra/KeySyncChecks.java astra/ShakeChecks.java
 java -cp "$tmp/tests:$tmp/compiled:$android:$tmp/kotlin.jar" com.example.astra.LayerChecks

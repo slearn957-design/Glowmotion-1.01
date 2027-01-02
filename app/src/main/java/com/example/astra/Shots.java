@@ -83,6 +83,7 @@ public final class Shots {
         return CAM.equals(e.getSelectedTrackType()) || NIL.equals(e.getSelectedTrackType());
     }
     public static List<String> tools(List<String> items,CameraKeys.Editor e){
+        if(ShakeEdits.selected(e)!=null)return Arrays.asList("Edit","Trim","Duplicate","Delete","Layers");
         if(CAM.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move","View");
         if(NIL.equals(e.getSelectedTrackType()))return Arrays.asList("Trim","Duplicate","Delete","Move","Layers","View");
         if("adjustment".equals(e.getSelectedTrackType()) &&
@@ -129,7 +130,7 @@ public final class Shots {
     public static void resetToolbar(CameraKeys.Editor editor,String next){
         // Returning from a PIP used to keep the PIP tool offset, hiding
         // Add, Overlay, Camera and Null on the unselected toolbar.
-        if(next!=null&&!selected(editor)&&!CAM.equals(next)&&!NIL.equals(next))return;
+        if(next!=null&&!"effect".equals(next)&&!selected(editor)&&!CAM.equals(next)&&!NIL.equals(next))return;
         if(Objects.equals(next,editor.getSelectedTrackType()))return;
         Object bar=get(editor,"getBottomToolsScrollState");
         if(bar==null)return;
@@ -144,6 +145,8 @@ public final class Shots {
             .setNegativeButton("Cancel",null).show();
     }
     public static boolean action(CameraKeys.Editor editor,String name) {
+        ShakeEdits.Row shake=ShakeEdits.selected(editor);
+        if(shake!=null)return ShakeEdits.action((ShakeEdits.Host)editor,shake,name);
         if("adjustment".equals(editor.getSelectedTrackType()) &&
                 ("Trim".equals(name)||"+ Filter".equals(name))) {
             FilterLayers.Editor state=(FilterLayers.Editor)editor;

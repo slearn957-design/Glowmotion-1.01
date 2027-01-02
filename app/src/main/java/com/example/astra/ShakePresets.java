@@ -138,7 +138,7 @@ public final class ShakePresets {
         if (!(clip instanceof Item)) return null;
         Item owner = (Item)clip;
         Editor editor = (Editor)state;
-        List<Item> fx = editor.getEffectClips();
+        List<Item> fx = ShakeEdits.preview(editor,editor.getEffectClips());
         if (fx == null || fx.isEmpty()) {
             if (!known(owner.getEffectName())) return null;
             return collect(owner, fx, null, editor.getHiddenTracks(), state.getCurrentTimeSecs());
