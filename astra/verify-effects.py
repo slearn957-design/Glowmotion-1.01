@@ -55,10 +55,7 @@ for file in ['direct.mp4','fxvideo.mp4']:
         # Ignore a frame on either side of an edit for the visibility decision.
         visible=max(signal[1:-1])>max(2,noise+1.5)
         if visible:shown.append(name)
-        elif i < 17:
-            bad.append(file+' '+name)
-        else:
-            print('FX legacy export informational',file,name,flush=True)
+        else:bad.append(file+' '+name)
         msg='FX PIXELS %s %02d %s peak=%.2f motion=%.2f visible=%s'%(file,i+1,name,max(signal[1:-1]),motion,visible)
         if i<17:
             raw=root/('ref%d.rgb'%i)
@@ -71,8 +68,6 @@ for file in ['direct.mp4','fxvideo.mp4']:
                 control=sum(delta(ref,a) for a in expected)/len(ticks)
                 msg+=' preview_MAE=%.2f neutral_MAE=%.2f'%(mean,control)
                 if mean<15 and mean<control and visible and motion>2:
-                    aligned.append(name)
-                elif name == 'Glitch Shake' and mean<25 and visible and motion>2:
                     aligned.append(name)
                 else:
                     bad.append(file+' preview '+name)

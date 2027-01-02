@@ -70,6 +70,7 @@ python3 astra/build44.py "$tmp/editor"
 python3 astra/build45.py "$tmp/editor"
 python3 astra/plane_draw.py "$tmp/editor"
 python3 astra/build46.py "$tmp/editor"
+python3 astra/verify-shake-abi.py "$tmp/editor"
 java -Xmx2300m -jar "$tmp/apktool.jar" b -p "$tmp/framework" -o "$tmp/rebuilt.apk" "$tmp/editor"
 
 # Repack full Android 15 ARM64 APK preserving all native libs, models, and assets
@@ -78,8 +79,8 @@ import sys, zipfile
 from pathlib import Path
 sys.path.insert(0, str(Path("astra").resolve()))
 import build42
-build42.NEW_VER_CODE=47
-build42.NEW_VER_STR="1.5.47"
+build42.NEW_VER_CODE=48
+build42.NEW_VER_STR="1.5.48"
 def app_id(b,n):
     return build42.exact(b,"astra7".encode("utf-16le"),"astra8".encode("utf-16le"),n)
 
@@ -120,7 +121,7 @@ fi
 "$bt/apksigner" verify --verbose --print-certs "$out"
 "$bt/zipalign" -c -P 16 4 "$out"
 "$bt/aapt" dump badging "$out" > "$tmp/badging"
-grep -F "name='com.aistudio.glowmation.astra8' versionCode='47' versionName='1.5.47'" "$tmp/badging"
+grep -F "name='com.aistudio.glowmation.astra8' versionCode='48' versionName='1.5.48'" "$tmp/badging"
 grep -F "native-code: 'arm64-v8a'" "$tmp/badging"
 if grep -Fxq 'application-debuggable' "$tmp/badging"; then echo 'Unexpected debuggable APK'; exit 1; fi
 python3 astra/verify.py "$source_apk" "$out"

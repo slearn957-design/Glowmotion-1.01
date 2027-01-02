@@ -20,9 +20,9 @@ def replace(file, before, after):
     assert data.count(before)==1,(file.name,before,data.count(before))
     file.write_text(data.replace(before,after))
 
-replace(meta/'BuildConfig.smali','1.0.45','1.5.47')
-replace(meta/'BuildConfig.smali','VERSION_CODE:I = 0x2d','VERSION_CODE:I = 0x2f')
-replace(meta/'GlowmotionApplication$Companion.smali','1.0.45 (45)','1.5.47 (47)')
+replace(meta/'BuildConfig.smali','1.0.45','1.5.48')
+replace(meta/'BuildConfig.smali','VERSION_CODE:I = 0x2d','VERSION_CODE:I = 0x30')
+replace(meta/'GlowmotionApplication$Companion.smali','1.0.45 (45)','1.5.48 (48)')
 for f in (ui/'EditorCanvasViewKt.smali',ui/'FullscreenPreviewOverlayKt.smali'):
     replace(f,editor+'->getOrderedLayerTokens()'+lst,editor+'->astraDrawTokens()'+lst)
 
