@@ -32,6 +32,12 @@ def inspect(name):
     if any((node.get('text') or '').lower() == 'got it' and node.get('package') in ('android','com.android.systemui') for node in nodes):
         tap(nodes, "^Got it$")
         return inspect(name+"-app")
+    # Resolve only the launcher's own hung process on the disposable emulator.
+    # Never dismiss or mask a crash of Astra or DocumentsUI.
+    if any("Pixel Launcher isn't responding" in n.get("text","") for n in nodes) and any(
+        n.get("text")=="Close app" for n in nodes) and shell("getprop","ro.kernel.qemu")=="1":
+        tap(nodes,"^Close app$")
+        return inspect(name+"-launcher")
     # Pixel launcher watchdog can reappear between two taps while Astra stays
     # alive. Dismiss only its non-destructive Wait action and re-read the tree.
     if any((node.get('text') or '').strip() == 'Wait' for node in nodes) and not any(node.get('package') == pkg for node in nodes):
@@ -106,6 +112,9 @@ def load_clip(source="astra/tall-test.mp4", title="AstraPreview"):
     tap(nodes,menu)
     for attempt in range(5):
         picker=inspect("picker" if attempt==0 else "picker-retry-"+str(attempt))
+        if any(n.get("package")==pkg and re.search(menu,n.get("text",""),re.I) for n in picker):
+            tap(picker,menu)
+            continue
         if any(title in str(n.attrib) or re.search("Show roots|Open navigation drawer|Show storage|Files in Downloads",n.get("content-desc","")+" "+n.get("text",""),re.I) for n in picker):
             break
     choose_media(picker,title)

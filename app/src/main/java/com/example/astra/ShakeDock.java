@@ -19,6 +19,7 @@ import static com.example.astra.Studio.dp;
 final class ShakeDock {
     static final ExecutorService images=Executors.newSingleThreadExecutor();
     final Activity a;
+    final boolean wide;
     final Host e;
     final Row fx;
     final Row owner;
@@ -46,6 +47,8 @@ final class ShakeDock {
     }
     ShakeDock(Activity activity,Host editor,Row row,String action,ShakeTimeline r){
         a=activity;e=editor;fx=row;mode=action;span=r;
+        android.content.res.Configuration cfg=a.getResources().getConfiguration();
+        wide=cfg.screenWidthDp>cfg.screenHeightDp && cfg.screenWidthDp>=568;
         original=e.getCurrentTimeSecs();e.setPlaying(false);
         owner=parent(e,fx);ids=new LinkedHashSet<>(targets(e,fx));
         dialog=new Dialog(a,Shots.dark()?android.R.style.Theme_Material_Dialog_NoActionBar:
@@ -58,18 +61,26 @@ final class ShakeDock {
         button(top,"Cancel",1,dialog::dismiss);
         title=button(top,action.equals("Layers")?"Layers":fx.getEffectName(),2.3f,null);
         title.setTextSize(14);
+        title.setTextColor(Shots.accent());
         apply=button(top,"Apply",1,this::save);
         style(apply,true);
         ScrollView scroll=new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(true);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         body=column();scroll.addView(body,-1,-2);
-        LinearLayout info=line(body,42);
+        LinearLayout left=body,right=body;
+        if(wide&&!mode.equals("Layers")){
+            LinearLayout sides=new LinearLayout(a);body.addView(sides,-1,-2);
+            left=column();right=column();
+            sides.addView(left,new LinearLayout.LayoutParams(0,-2,1f));
+            sides.addView(right,new LinearLayout.LayoutParams(0,-2,1f));
+        }
+        LinearLayout info=line(left,wide?38:42);
         summary=button(info,"",3,null);
         summary.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         play=button(info,"▶ Play",1,this::toggle);
         if(mode.equals("Layers"))layers();
-        else timing();
+        else timing(left,right);
         dialog.setContentView(root);
         dialog.setCanceledOnTouchOutside(true);
         dialog.setOnDismissListener(d->{
@@ -114,11 +125,11 @@ final class ShakeDock {
         t.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x4020e0fe),g,null));
         t.setTextColor(on?0xff001e24:Shots.ink());t.setSelected(on);
     }
-    void timing(){
-        readout=button(line(body,24),"",1,null);readout.setTextSize(11);
+    void timing(LinearLayout left,LinearLayout right){
+        readout=button(line(left,24),"",1,null);readout.setTextSize(11);if(Build.VERSION.SDK_INT>=26)readout.setAutoSizeTextTypeUniformWithConfiguration(9,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         readout.setTypeface(Typeface.MONOSPACE);readout.setTextColor(Shots.accent());
-        range=new Range();body.addView(range,-1,px(50));
-        LinearLayout quick=line(body,44);
+        range=new Range();left.addView(range,-1,px(wide?44:50));
+        LinearLayout quick=line(right,44);
         for(int n:lengths){
             TextView v=button(quick,n==500?"0.5 s":(n/1000)+" s",1,()->{
                 span.duration(n);changed(span.start);
@@ -126,13 +137,13 @@ final class ShakeDock {
             if(n>span.high-span.low){v.setEnabled(false);v.setAlpha(.38f);}
             options.add(v);
         }
-        LinearLayout fine=line(body,46);
+        LinearLayout fine=line(right,46);
         button(fine,"−",.7f,()->adjust(-1)).setContentDescription("Decrease");
         amount=button(fine,"",2.7f,()->{active=(active+1)%3;refresh();});
         amount.setContentDescription("Fine adjustment");
         button(fine,"+",.7f,()->adjust(1)).setContentDescription("Increase");
         button(fine,"At cursor",1.5f,()->{span.move(ms(original));changed(span.start);});
-        LinearLayout tabs=line(body,44);
+        LinearLayout tabs=line(right,44);
         for(int i=0;i<3;i++){
             final int k=i;
             button(tabs,new String[]{"Start","End","Intensity"}[i],1,()->{active=k;refresh();});
@@ -181,8 +192,32 @@ final class ShakeDock {
                 changed(Math.max(span.start,Math.min(start(media),span.end-1)));
             });
             t.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);t.setPadding(px(10),0,px(8),0);
+            t.setContentDescription("Target "+i+" "+media.getName());
             pic.setOnClickListener(v->t.performClick());
             tiles.put(id,t);
+        }
+    }
+    final class Mark extends Drawable{
+        final boolean on;
+        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Mark(boolean on){this.on=on;}
+        public int getIntrinsicWidth(){return px(20);}
+        public int getIntrinsicHeight(){return px(20);}
+        public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+        public void setColorFilter(ColorFilter f){p.setColorFilter(f);}
+        public void setAlpha(int a){p.setAlpha(a);}
+        public void draw(Canvas c){
+            int mark=c.save();c.translate(getBounds().left,getBounds().top);
+            p.setColor(on?0xff002026:Shots.accent());
+            p.setStrokeWidth(px(2));p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStyle(on?Paint.Style.FILL:Paint.Style.STROKE);
+            c.drawCircle(px(10),px(10),px(8),p);
+            if(on){
+                p.setColor(Shots.CYAN);
+                c.drawLine(px(6),px(10),px(9),px(13),p);
+                c.drawLine(px(9),px(13),px(14),px(7),p);
+            }
+            c.restoreToCount(mark);
         }
     }
     void refresh(){
@@ -192,7 +227,7 @@ final class ShakeDock {
         if(ids.size()==1&&(!every||owner!=null)){
             for(Row r:visuals(e,false))if(ids.contains(token(r)))label=r.getName();
         }
-        summary.setText((mode.equals("Layers")?fx.getEffectName():"Time")+"   /   "+label);
+        summary.setText((mode.equals("Layers")?fx.getEffectName():"Time  "+time(span.length()))+"   /   "+label);
         apply.setEnabled(!ids.isEmpty());apply.setAlpha(ids.isEmpty()?.4f:1f);
         if(range!=null){
             readout.setText("Start "+time(span.start)+"   End "+time(span.end));
@@ -206,7 +241,7 @@ final class ShakeDock {
             for(Map.Entry<String,TextView> t:tiles.entrySet()){
                 boolean on=ids.contains(t.getKey());
                 style(t.getValue(),on);
-                t.getValue().setCompoundDrawablesWithIntrinsicBounds(0,0,on?android.R.drawable.checkbox_on_background:0,0);
+                t.getValue().setCompoundDrawablesWithIntrinsicBounds(0,0,new Mark(on),0);
             }
         }
     }
@@ -252,7 +287,7 @@ final class ShakeDock {
         dialog.show();
         Rect visible=new Rect();
         a.getWindow().getDecorView().getWindowVisibleDisplayFrame(visible);
-        win.setLayout(-1,Math.min(px(mode.equals("Layers")?292:310),Math.round(visible.height()*.42f)));
+        win.setLayout(-1,Math.min(px(mode.equals("Layers")?292:310),Math.round(visible.height()*(wide?.47f:.42f))));
         changed(span.start);
     }
     final class Range extends View {
@@ -279,7 +314,7 @@ final class ShakeDock {
             p.setColor(0xff002d34);
             for(float at:new float[]{l-px(9),r+px(9)})c.drawRect(at-px(1),mid-px(7),at+px(1),mid+px(7),p);
             if(r-l>px(56)){
-                p.setTextSize(px(11));p.setColor(Shots.ink());
+                p.setTextSize(px(10));p.setColor(Shots.ink());
                 String duration=time(span.length());
                 c.drawText(duration,(l+r-p.measureText(duration))/2,mid+px(5),p);
             }

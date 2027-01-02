@@ -1,2 +1,2 @@
 Astra 1.5 / controls
-Validate both shipping shake workflows, legacy frames, placement, actions and ownership on API 35.
+Check target isolation, actual timeline drags, cold reopen, compact and landscape layouts. Recover dropped sheet tap on emulator launcher ANR.

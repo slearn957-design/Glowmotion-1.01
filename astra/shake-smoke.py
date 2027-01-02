@@ -50,6 +50,82 @@ def drag(nodes,edge,dx,name):
     else:assert z-a==end-start
     return result
 
+def device_size():
+    size=adb("exec-out","screencap","-p")
+    import struct
+    return struct.unpack_from('>II',size,16)
+
+def lane_move(nodes,where,by,previous,title):
+    # The synthetic clip opens at 100% horizontal zoom. The scroll origin
+    # follows the playhead, with a ruler tick every 110dp.
+    v,=find(nodes,'Shake strip Zoom Bounce ')
+    _,t,_,b=box(v)
+    width=110*int(re.findall(r'\d+',shell('wm','density'))[-1])/160
+    x=W/2+width*where
+    shell('input','swipe',str(round(x)),str((t+b)//2),str(round(x+by*width)),str((t+b)//2),'520')
+    result=inspect(title)
+    begin,end=strip(result,'Zoom Bounce')
+    a,z=previous
+    print('Lane change',title,(a,z),(begin,end),flush=True)
+    if title=='move-strip':assert begin>a+100 and end-begin==z-a
+    if title=='trim-left':assert begin>a+60 and end==z
+    if title=='trim-right':assert end>z+80 and begin==a
+    return result
+
+def reopen(nodes):
+    empty=away('shake-save')
+    tap(empty,'^Back$')
+    home=inspect('back-home')
+    if not has(home,'RECENT PROJECTS') and has(home,'Save'):
+        home=click(home,'Save','saved')
+    assert has(home,'RECENT PROJECTS')
+    time.sleep(2)
+    shell('am','force-stop',pkg)
+    shell('am','start','-W','-n',pkg+'/com.example.MainActivity')
+    time.sleep(4)
+    home=inspect('cold-home')
+    tap(home,'^Untitled Project$')
+    time.sleep(5)
+    opened=inspect('cold-project')
+    for name in ['Zoom Bounce','Vertical Glow']:
+        assert strip(nodes,name)==strip(opened,name),name+' after process restart'
+    print('SHAKE COLD REOPEN OK')
+
+def layout(test):
+    # Reopen a saved project on emulator-only screen configurations.
+    shell('am','force-stop',pkg)
+    shell('cmd','uimode','night','yes' if test!='landscape' else 'no')
+    shell('wm','density','320')
+    shell('wm','size','720x1280' if test!='landscape' else '1560x800')
+    time.sleep(2)
+    shell('am','start','-W','-n',pkg+'/com.example.MainActivity')
+    time.sleep(4)
+    home=inspect(test+'-home')
+    tap(home,'^Untitled Project$')
+    time.sleep(5)
+    project=inspect(test+'-open')
+    w,h=device_size()
+    print('Layout',test,'actual pixels',w,h)
+    assert (w>h)==(test=='landscape')
+    # The scroll origin after reload can be zero, use the visible main
+    # preview to return to the selected media's Effects picker.
+    shell('input','tap',str(w//2),str(int(h*.27)))
+    nodes=inspect(test+'-selected')
+    for i in range(8):
+        if has(nodes,'Effects'):break
+        late=any(has(nodes,n) for n in ('Auto CC','Replace','Motion Track'))
+        left,right=(.28,.72) if late else (.72,.28)
+        shell('input','swipe',str(round(left*w)),str(round(.94*h)),str(round(right*w)),str(round(.94*h)),'600')
+        nodes=inspect(test+'-swipe-'+str(i))
+    grid=click(nodes,'Effects',test+'-grid')
+    page=click(grid,'Vertical Glow',test)
+    assert has(page,'Apply') and has(page,'Cancel')
+    node,=find(page,'Shake range ')
+    l,t,r,b=box(node)
+    assert 0<=l<r<=w and 0<t<b<=h and r-l>=w*.35
+    click(page,'Cancel',test+'-closed')
+    print('SHAKE LAYOUT OK',test,w,h,box(node))
+
 def run():
     assert shell('getprop','ro.build.version.sdk')=='35'
     clip=load_clip('smoke/effects/fxinput.mp4','ShakeChart')
@@ -92,8 +168,20 @@ def run():
     check_tools(saved)
     assert len(find(saved,'Shake strip '))==2
     assert shell('pidof',pkg)
+    previous=strip(saved,'Zoom Bounce')
+    saved=lane_move(saved,.5,.28,previous,'move-strip')
+    moved=strip(saved,'Zoom Bounce')
+    shift=(moved[0]-previous[0])/1000
+    saved=lane_move(saved,shift,.14,moved,'trim-left')
+    saved=lane_move(saved,shift+1,.20,strip(saved,'Zoom Bounce'),'trim-right')
+    reopen(saved)
+    layout("small")
+    layout("landscape")
     print('SHAKE UI OK selected + standalone, durations, placement, edge drags, cancellation and all five actions',flush=True)
 try:run()
 finally:
+    shell("wm","size","reset")
+    shell("wm","density","reset")
+    shell("cmd","uimode","night","no")
     print(adb('logcat','-d','-b','crash',check=False).decode(errors='replace')[-3400:])
     shell('am','force-stop',pkg)

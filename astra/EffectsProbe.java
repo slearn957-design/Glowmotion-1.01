@@ -150,6 +150,66 @@ public final class EffectsProbe extends ExportProbe {
         level.invoke(null,hld,37f);
         snapshot(call(e,"getSelectedClip"),name,37f);
     }
+    static void targetsAndEdges()throws Exception {
+        Object e=editor("main",false);
+        Object first=DeviceChecks.media("first","overlay",false);
+        Object second=DeviceChecks.media("second","overlay",false);
+        Object hidden=DeviceChecks.media("hidden","overlay",false);
+        call(hidden,"setHidden",true);
+        call(e,"setOverlayClips",List.of(first,second,hidden));
+        call(e,"setCurrentTimeSecs",1.1f);
+        Object row=bridge("create",2).invoke(null,e,"Vertical Glow");
+        check(List.of("clip:card","clip:first","clip:second").equals(call(row,"getTargetLayerIds")),"initially all visible");
+        bridge("commit",4).invoke(null,e,row,"Add",false);
+        for(String id:List.of("card","first","second"))check(preview.invoke(null,e,id)!=null,"visible "+id);
+        check(preview.invoke(null,e,"hidden")==null,"hidden affected");
+        Object changed=bridge("copy",1).invoke(null,row);
+        bridge("target",2).invoke(null,changed,List.of("clip:first","clip:second"));
+        bridge("commit",4).invoke(null,e,changed,"Layers",false);
+        check(preview.invoke(null,e,"card")==null,"unrelated media affected");
+        call(e,"setOverlayClips",List.of(second,first));
+        check(preview.invoke(null,e,"second")!=null&&preview.invoke(null,e,"first")!=null,"reorder");
+        String token="clip:"+call(changed,"getId");
+        List<?> order=(List<?>)bridge("ordered",1).invoke(null,e);
+        check(order.get(order.size()-1).equals(token),"standalone visual order");
+        bridge("action",3).invoke(null,e,changed,"Duplicate");
+        List<?> duplicated=(List<?>)call(e,"getEffectClips");
+        Object original=duplicated.get(0),copy=duplicated.get(1);
+        check(!call(original,"getId").equals(call(copy,"getId")),"duplicate ID");
+        Object single=bridge("copy",1).invoke(null,copy);
+        bridge("target",2).invoke(null,single,List.of("clip:second"));
+        bridge("commit",4).invoke(null,e,single,"Layers",false);
+        check(((List<?>)call(original,"getTargetLayerIds")).size()==2,"duplicate alias");
+        check(!draw(preview.invoke(null,e,"first"),test).sameAs(draw(preview.invoke(null,e,"second"),test)),"overlap lost");
+        Object saved=save.invoke(pm,call(e,"getEffectClips"));
+        List<?> loaded=(List<?>)load.invoke(pm,null,new org.json.JSONArray(saved.toString()),new ArrayList<>());
+        call(e,"setEffectClips",loaded);
+        call(e,"setOverlayClips",List.of(DeviceChecks.media("other","overlay",false)));
+        check(preview.invoke(null,e,"other")==null && preview.invoke(null,e,"card")==null,"orphan leakage");
+        check(((List<?>)call(e,"getEffectClips")).size()==2,"orphan standalone lost");
+        e=editor("main",true);
+        Object owner=((List<?>)call(e,"getMainClips")).get(0);
+        call(owner,"setDurationSecs",.499f);
+        check(bridge("create",2).invoke(null,e,"Impact Left")==null,"too short");
+        call(owner,"setDurationSecs",.5f);
+        call(e,"setCurrentTimeSecs",.5f);
+        row=bridge("create",2).invoke(null,e,"Impact Left");
+        check((float)call(row,"getStartSecs")==0f&&(float)call(row,"getDurationSecs")==.5f,"edge");
+        call(owner,"setDurationSecs",8f);
+        call(e,"setCurrentTimeSecs",1f);
+        row=bridge("create",2).invoke(null,e,"Small Shake");
+        bridge("commit",4).invoke(null,e,row,"Add",false);
+        order=(List<?>)bridge("ordered",1).invoke(null,e);
+        check(order.indexOf("clip:"+call(row,"getId"))==order.indexOf("clip:card")+1,"strip must be immediately below owner");
+        Object trimmed=DeviceChecks.media("card","main",false);
+        call(trimmed,"setSourceOffsetSecs",1.25f);call(trimmed,"setStartSecs",1.25f);call(trimmed,"setDurationSecs",5f);
+        call(e,"setMainClips",List.of(trimmed));
+        Object shortRow=((List<?>)call(e,"getEffectClips")).get(0);
+        check((float)call(shortRow,"getStartSecs")==1.25f&&(float)call(shortRow,"getDurationSecs")==.75f,"trim follow");
+        call(e,"setMainClips",List.of());
+        check(((List<?>)call(e,"getEffectClips")).isEmpty(),"attached strip after delete");
+        System.out.println("FX TARGETS PASS hidden, multiple, one, order, duplicate isolation, overlap, reload, delete, clip edges, source trim");
+    }
     static Bitmap chart(){
         Bitmap b=card(w,h,0xff3c4968);
         Canvas c=new Canvas(b);Paint p=new Paint();
@@ -267,6 +327,7 @@ public final class EffectsProbe extends ExportProbe {
             try(PrintWriter names=new PrintWriter(new File(root,"fxnames.txt"))){
                 for(String n:NAMES)names.println(n);
             }
+            attempt("targets + edges",EffectsProbe::targetsAndEdges);
             batch("clip picker, strength and JSON",NAMES.length,i->attempt("clip "+NAMES[i],()->apply(i,"main",false)));
             batch("PIP picker, strength and JSON",NAMES.length,i->attempt("overlay "+NAMES[i],()->apply(i,"overlay",false)));
             batch("FX picker, strength and JSON",NAMES.length,i->attempt("layer "+NAMES[i],()->apply(i,"main",true)));
